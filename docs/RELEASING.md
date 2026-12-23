@@ -77,26 +77,17 @@ Two workflows run on every `v*` tag push; both start from the same commit.
 
 `.github/workflows/docker-release.yml`:
 
-1. validates the tag, sets up QEMU + Buildx and logs in to GHCR and Docker Hub;
-2. derives shared tags from the version: `X.Y.Z`, `X.Y`, `latest`;
+1. validates the tag, sets up QEMU + Buildx and logs in to GHCR only;
+2. derives tags from the version: `X.Y.Z`, `X.Y`, `latest`;
 3. builds `docker/Dockerfile` natively per platform for `linux/amd64` and
    `linux/arm64` (frontend → Go → Debian slim runtime);
-4. pushes the multi-arch manifest to `ghcr.io/subject412/dubarr` and
-   `subject928/dubarr` with the same tag set.
+4. pushes the multi-arch manifest to `ghcr.io/subject412/dubarr` with the
+   same tag set.
 
 Archive releases use the automatic `GITHUB_TOKEN` with `contents: write` scoped
 to the release job only. The Docker job requests `packages: write` for GHCR and
-needs two repository secrets:
-
-| Secret | Purpose |
-| --- | --- |
-| `DOCKERHUB_USERNAME` | Docker Hub account name for `subject928/dubarr` |
-| `DOCKERHUB_TOKEN` | Docker Hub access token (read/write/delete) |
-
-Create both at Settings → Secrets and variables → Actions. GHCR images in the
-public GitHub repository are pullable unauthenticated; the workflow verifies
-the Docker Hub `subject928/dubarr` repository is public (flipping it if it was
-created private), so pulls work without manual package/repository settings.
+needs no repository secrets. GHCR images in the public GitHub repository are
+pullable unauthenticated, so pulls need no manual package settings.
 
 Actions are pinned to major versions. The archive job pins `ubuntu-22.04` so
 the Linux glibc floor does not drift; the Docker job uses `ubuntu-24.04` for
@@ -176,11 +167,11 @@ available; those are the only external tools dubarr needs.
    `ffmpeg`, `ffprobe` and `mkvmerge`.
 7. Publish/announce the generated release notes; do not edit published assets
    in place.
-8. Watch the `Docker Release` workflow; confirm both registries show the
-   multi-arch manifest (`docker buildx imagetools inspect
-   subject928/dubarr:<version>`), then `docker pull subject928/dubarr:<version>`
-   on the target host and check `/api/health` reports `ffmpeg`, `ffprobe` and
-   `mkvmerge` available.
+8. Watch the `Docker Release` workflow; confirm GHCR shows the multi-arch
+   manifest (`docker buildx imagetools inspect
+   ghcr.io/subject412/dubarr:<version>`), then `docker pull
+   ghcr.io/subject412/dubarr:<version>` on the target host and check
+   `/api/health` reports `ffmpeg`, `ffprobe` and `mkvmerge` available.
 
 ## CI prerequisites
 
@@ -188,7 +179,7 @@ available; those are the only external tools dubarr needs.
 - Workflow permissions: the repository default should allow read-only tokens
   (the release job requests `contents: write`; the Docker job requests
   `packages: write`).
-- Repository secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` for the Docker
-  release workflow; a public `subject928/dubarr` Docker Hub repository.
+- GHCR packages: the Docker job uses the workflow `GITHUB_TOKEN`, so no
+  repository secrets are required.
 - The repository must not require status checks that these workflows do not
   produce; `ci.yml` job names are `backend (go)` and `frontend (vite)`.

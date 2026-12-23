@@ -32,7 +32,7 @@ The compose file below runs the published image, with `/config` for state and `/
 ```yaml
 services:
   dubarr:
-    image: subject928/dubarr:latest
+    image: ghcr.io/subject412/dubarr:latest
     container_name: dubarr
     restart: unless-stopped
     ports:
@@ -89,7 +89,7 @@ Check `GET /api/health` after start; it reports whether the three external tools
 
 No service unit is installed with the archive; run the binary under your own supervisor or as a systemd unit.
 
-Dubarr is pre-1.0: pin an exact tag for production (Docker: set `image: subject928/dubarr:<version>`) and read the release notes before upgrading.
+Dubarr is pre-1.0: pin an exact tag for production (Docker: set `image: ghcr.io/subject412/dubarr:<version>`) and read the release notes before upgrading.
 
 ## First run
 
