@@ -1,0 +1,48 @@
+# Dubarr appliance service — the single documented example stack.
+#
+#   cd docker && docker compose up -d
+#
+# This file pulls the published image (subject928/dubarr:latest, also available
+# as ghcr.io/subject412/dubarr:latest) instead of building locally. Tags are
+# published as X.Y.Z, X.Y and latest; pin one by editing the `image:` tag
+# below (e.g. subject928/dubarr:0.11.0) or swap the registry there. To build
+# from source, see `AGENTS.md` (Commands) and `docs/RELEASING.md`.
+#
+# Every variable below has an all-defaults `${VAR:-…}` fallback, so this file
+# runs as-is. To adapt it, put overrides in docker/.env (Compose loads it from
+# this directory) or export them in the shell; every variable is documented
+# once in docker/README.md.
+#
+# Zero application environment (ADR-0003): the only container variables are
+# PUID/PGID, consumed by the entrypoint to pick the container user's uid/gid.
+# Settings and secrets are configured through the first-run wizard and stored
+# in /config — never here.
+#
+# DUBARR_PORT is read by Compose on the host to choose the published port; the
+# container always listens on 8080, so it never enters the container.
+# CONFIG_PATH and MEDIA_PATH are likewise host-side paths consumed by Compose
+# when it builds the bind mounts — neither ever enters the container.
+#
+# /media is mounted read-write: the default mux.options.output_mode=replace
+# writes the muxed file beside the Target in the same directory, so the library
+# must be writable. The vault, watch and work
+# directories are configured in Settings → Storage and may live under /media or
+# /config; see docker/README.md for a recommended layout.
+services:
+  dubarr:
+    image: subject928/dubarr:latest
+    container_name: dubarr
+    restart: unless-stopped
+    ports:
+      - "${DUBARR_PORT:-8080}:8080"
+    environment:
+      PUID: "${PUID:-1000}"
+      PGID: "${PGID:-1000}"
+    volumes:
+      # Appliance state: database, master keyfile and logs. Persist this and
+      # back it up — losing it loses the encrypted secrets.
+      - "${CONFIG_PATH:-./config}:/config"
+      # Media roots. Point MEDIA_PATH at the host library. Writable, because
+      # replace-mode publication writes beside the Target; set
+      # mux.options.output_mode=separate to leave the library untouched.
+      - "${MEDIA_PATH:-./media}:/media"

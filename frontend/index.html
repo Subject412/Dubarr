@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png" />
+    <link rel="icon" type="image/png" sizes="1024x1024" href="/icon-1024.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <meta name="theme-color" content="#DED5BF" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Dubarr</title>
+    <script>
+      // Resolve the stored appearance before first paint so no theme or family
+      // flashes during boot. Mirrored by src/lib/theme.ts.
+      ;(function () {
+        var root = document.documentElement
+        var THEME_COLORS = {
+          hifi: { light: '#DED5BF', dark: '#221913' },
+          nocturne: { light: '#F5ECE3', dark: '#100A15' },
+          ledger: { light: '#F3EEE2', dark: '#171513' },
+        }
+
+        function readValue(key, allowed, fallback) {
+          try {
+            var value = window.localStorage.getItem(key)
+            return allowed.indexOf(value) === -1 ? fallback : value
+          } catch (error) {
+            return fallback
+          }
+        }
+
+        function readAppearance() {
+          return {
+            preference: readValue('dubarr.theme', ['light', 'dark', 'system'], 'light'),
+            family: readValue('dubarr.theme.family', ['hifi', 'nocturne', 'ledger'], 'hifi'),
+            backdrop: readValue('dubarr.ui.backdrop', ['full', 'subtle', 'off'], 'full'),
+            motion: readValue('dubarr.ui.motion', ['full', 'reduced'], 'full'),
+          }
+        }
+
+        function systemDark() {
+          try {
+            if (typeof window.matchMedia !== 'function') return true
+            return window.matchMedia('(prefers-color-scheme: dark)').matches
+          } catch (error) {
+            return true
+          }
+        }
+
+        function paint(appearance, resolved) {
+          root.setAttribute('data-theme', resolved)
+          root.setAttribute('data-theme-family', appearance.family)
+          root.setAttribute('data-backdrop', appearance.backdrop)
+          root.setAttribute('data-motion', appearance.motion)
+          root.style.colorScheme = resolved
+          var meta = document.querySelector('meta[name="theme-color"]')
+          if (!meta) {
+            meta = document.createElement('meta')
+            meta.setAttribute('name', 'theme-color')
+            if (document.head) document.head.appendChild(meta)
+          }
+          meta.setAttribute('content', THEME_COLORS[appearance.family][resolved])
+        }
+
+        function apply() {
+          var appearance = readAppearance()
+          var dark =
+            appearance.preference === 'system'
+              ? systemDark()
+              : appearance.preference === 'dark'
+          paint(appearance, dark ? 'dark' : 'light')
+        }
+
+        try {
+          apply()
+        } catch (error) {
+          try {
+            paint({ family: 'hifi', backdrop: 'full', motion: 'full' }, 'light')
+          } catch (fallbackError) {
+            // Nothing else can run before the bundle loads.
+          }
+        }
+
+        try {
+          if (readAppearance().preference === 'system') {
+            var query = window.matchMedia('(prefers-color-scheme: dark)')
+            var onChange = function () {
+              try {
+                apply()
+              } catch (error) {
+                // React re-applies the appearance once the app mounts.
+              }
+            }
+            if (typeof query.addEventListener === 'function') {
+              query.addEventListener('change', onChange)
+            } else if (typeof query.addListener === 'function') {
+              query.addListener(onChange)
+            }
+          }
+        } catch (error) {
+          // No matchMedia: system already resolved to dark above.
+        }
+      })()
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

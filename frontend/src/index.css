@@ -1,0 +1,107 @@
+@import "tailwindcss";
+
+/*
+ * The app is dark by default, so `dark:` must follow our resolved theme
+ * attribute rather than the OS preference (System mode resolves to a concrete
+ * data-theme on <html> before React mounts).
+ */
+@custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
+
+@theme {
+  /* Semantic token defaults for Tailwind utility generation. themes.css is
+     the single source of palette values and overrides these on html. */
+  --color-surface: #0b0e13;
+  --color-surface-muted: #11151d;
+  --color-surface-raised: #171c26;
+  --color-border: #212936;
+  --color-text: #e4e4e7;
+  --color-text-muted: #a1a1aa;
+  --color-accent: #2dd4bf;
+  --color-on-accent: #F7F0DC;
+  --color-danger: #8F2417;
+  --color-on-danger: #F7F0DC;
+  --color-glass: #151914;
+  --color-on-glass: #F7F0DC;
+  --color-scrim: rgb(21 25 20 / 0.72);
+  --color-border-strong: #4A4234;
+
+  --color-ink-950: var(--color-surface);
+  --color-ink-900: var(--color-surface-muted);
+  --color-ink-800: var(--color-surface-raised);
+  --color-ink-700: var(--color-border);
+  --color-ink-600: var(--color-border-strong);
+  --color-ink-500: var(--color-text-muted);
+  --color-accent-400: #1F4D38;
+  --color-accent-500: var(--color-accent);
+  --font-sans: "Bricolage Grotesque", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: "Bricolage Grotesque", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "DM Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  @apply bg-surface text-text antialiased;
+}
+
+html,
+body {
+  font-family: var(--font-sans);
+}
+
+h1,
+h2,
+h3,
+.font-display {
+  font-family: var(--font-display);
+}
+
+::selection {
+  @apply bg-accent-500/30 text-zinc-100;
+}
+
+* {
+  scrollbar-color: var(--color-border) transparent;
+}
+
+@keyframes settings-target-glow {
+  0% {
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--color-accent) 70%, transparent),
+      0 0 22px 4px color-mix(in srgb, var(--color-accent-500) 50%, transparent);
+  }
+  40% {
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--color-accent) 55%, transparent),
+      0 0 20px 3px color-mix(in srgb, var(--color-accent-500) 32%, transparent);
+  }
+  80% {
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--color-accent) 25%, transparent),
+      0 0 12px 2px color-mix(in srgb, var(--color-accent-500) 12%, transparent);
+  }
+  100% {
+    box-shadow:
+      0 0 0 0 transparent,
+      0 0 0 0 transparent;
+  }
+}
+
+/* Search deep-link highlight: only a soft accent ring/glow, never a layout shift. */
+.settings-target-highlight {
+  border-radius: 0.75rem;
+  animation: settings-target-glow 5s ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .settings-target-highlight {
+    animation: none;
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--color-accent) 60%, transparent),
+      0 0 20px 3px color-mix(in srgb, var(--color-accent-500) 35%, transparent);
+  }
+}

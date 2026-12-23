@@ -1,0 +1,76 @@
+import { useState, type FormEvent } from 'react'
+import { Navigate, useNavigate } from 'react-router-dom'
+import { useAuthStatus, useLogin } from '../lib/hooks'
+import { BrandMark } from '../components/BrandMark'
+import { Alert, Button, Field, Input } from '../components/ui'
+
+export function LoginPage() {
+  const navigate = useNavigate()
+  const login = useLogin()
+  const status = useAuthStatus()
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
+
+  if (status.data?.authenticated) return <Navigate to="/dashboard" replace />
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault()
+    login.mutate(
+      { username: username.trim(), password },
+      { onSuccess: () => navigate('/dashboard', { replace: true }) },
+    )
+  }
+
+  return (
+    <div className="app-ground grid min-h-full place-items-center px-4 py-16">
+      <div className="auth-stage w-full">
+        <div className="auth-brand mb-8 flex items-center gap-3">
+          <BrandMark className="h-12 w-12 shrink-0" />
+          <div>
+            <h1 className="text-xl font-semibold tracking-tight text-zinc-100">Dubarr</h1>
+            <p className="text-xs uppercase tracking-widest text-zinc-500">dubbing sync appliance</p>
+          </div>
+        </div>
+
+        <form
+          onSubmit={submit}
+          className="auth-card space-y-4 rounded-xl border border-ink-800 bg-ink-900 p-6 shadow-xl"
+        >
+          <div>
+            <h2 className="text-base font-semibold text-zinc-100">Sign in</h2>
+            <p className="text-sm text-zinc-400">Use the administrator account for this appliance.</p>
+          </div>
+
+          {login.error && <Alert>{login.error.message}</Alert>}
+
+          <Field label="Username" htmlFor="login-username">
+            <Input
+              id="login-username"
+              name="username"
+              autoComplete="username"
+              autoFocus
+              required
+              value={username}
+              onChange={(event) => setUsername(event.target.value)}
+            />
+          </Field>
+          <Field label="Password" htmlFor="login-password">
+            <Input
+              id="login-password"
+              name="password"
+              type="password"
+              autoComplete="current-password"
+              required
+              value={password}
+              onChange={(event) => setPassword(event.target.value)}
+            />
+          </Field>
+
+          <Button type="submit" className="w-full" disabled={login.isPending}>
+            {login.isPending ? 'Logging in…' : 'Login'}
+          </Button>
+        </form>
+      </div>
+    </div>
+  )
+}

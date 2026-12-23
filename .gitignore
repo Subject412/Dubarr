@@ -1,0 +1,48 @@
+# Media fixtures & runtime data — never commit.
+# Media lives only in the fixture/runtime dirs below (testfiles/, data/,
+# /work/, /vault/, backend/internal/dsp/testdata/wav/), so no media extension
+# globs are needed here. Do NOT add
+# globs like *.ts: that would silently ignore TypeScript sources repo-wide.
+testfiles/
+data/
+/work/
+/vault/
+*.bak
+
+# DSP golden excerpts: local media fixtures, developer-local only (see
+# backend/internal/dsp/testdata/GOLDEN.md). Path rule, not *.wav/*.mp4 globs;
+# extension globs would also hide future fixtures and risk .ts vs TypeScript.
+backend/internal/dsp/testdata/wav/
+
+# Build artifacts (expanded at bootstrap)
+node_modules/
+dist/
+target/
+/bin/
+/backend/dubarr
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+.env
+.env.*
+!**/.env.example
+
+# Docker appliance runtime dirs (compose bind mounts)
+/docker/config/
+/docker/media/
+
+# Secrets & keys — never commit
+.master.key
+*.keyfile
+
+# Local agent / tool state — never uploaded
+.hermes/
+.claude/
+.codex/
+.cursor/
+
+# Editor & OS noise
+.DS_Store
+*.swp
+*.log
