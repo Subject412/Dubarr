@@ -10,13 +10,13 @@ for a source build see `AGENTS.md` (Commands) and `docs/RELEASING.md`.
   1000/1000), fixes `/config` ownership (0700) and drops privileges with
   `gosu`.
 - `docker-compose.yml` — the canonical pull-based appliance service: it runs
-  `subject928/dubarr:latest` (no local build), carries inline `${VAR:-…}`
-  fallbacks for every remaining variable, so `docker compose up` from this
-  directory works with no `.env`; pinning a version or switching registry is a
-  one-line `image:` edit. It documents itself in comments and every variable is
-  listed once in the table below. The image is published to Docker Hub
-  (`subject928/dubarr`) and GHCR (`ghcr.io/subject412/dubarr`) with tags
-  `X.Y.Z`, `X.Y` and `latest` by the tag-triggered Docker Release workflow.
+  `ghcr.io/subject412/dubarr:latest` (no local build), carries inline
+  `${VAR:-…}` fallbacks for every remaining variable, so `docker compose up`
+  from this directory works with no `.env`; pinning a version is a one-line
+  `image:` edit. It documents itself in comments and every variable is listed
+  once in the table below. The image is published to GHCR
+  (`ghcr.io/subject412/dubarr`) with tags `X.Y.Z`, `X.Y` and `latest` by the
+  tag-triggered Docker Release workflow.
 
 ## Compose variables
 
@@ -65,14 +65,11 @@ sudo chown -R 1000:1000 media        # PUID:PGID
 docker compose up -d
 ```
 
-This pulls `subject928/dubarr:latest` from Docker Hub — no local build. The same
-image is published to `ghcr.io/subject412/dubarr:latest`; swap the `image:` line
-in `docker-compose.yml` to use that registry instead.
+This pulls `ghcr.io/subject412/dubarr:latest` from GHCR — no local build.
 
 To pin a published version instead of tracking `latest`, change the `image:`
-line in `docker-compose.yml` to a published tag — `subject928/dubarr:0.11.0`
-for an exact release or `subject928/dubarr:0.11` for a minor line. For GHCR,
-use `ghcr.io/subject412/dubarr:<tag>`.
+line in `docker-compose.yml` to a published tag — `ghcr.io/subject412/dubarr:0.11.0`
+for an exact release or `ghcr.io/subject412/dubarr:0.11` for a minor line.
 
 `docker/.env` overrides `PUID`, `PGID`, `CONFIG_PATH`, `MEDIA_PATH` and
 `DUBARR_PORT` without touching the compose file.
