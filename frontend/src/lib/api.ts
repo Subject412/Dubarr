@@ -1692,6 +1692,124 @@ export type VaultTrackHistoryResponse = {
   truncated: boolean
 }
 
+/** One reason Vault Import is not ready (`GET /api/vault/import/status`). */
+export type VaultImportReason = {
+  code: string
+  message: string
+  /** Link hint (`settings-connections`, `library-refresh`, `settings-storage`). */
+  link?: string
+}
+
+/** GET /api/vault/import/status: readiness plus the one configured vault root. */
+export type VaultImportStatusResponse = {
+  ready: boolean
+  vault_root: string
+  reasons: VaultImportReason[]
+}
+
+/** A manual match override sent with scan and apply. */
+export type VaultImportOverride = {
+  path: string
+  media_type: 'movie' | 'series' | string
+  tmdb_id?: number
+  tvdb_id?: number
+}
+
+/** Canonical filename fields parsed by the server for one scanned file. */
+export type VaultImportParsed = {
+  media_type: 'movie' | 'series' | string
+  title: string
+  year: number
+  season: number | null
+  episode: number | null
+  tmdb_id: number
+  tvdb_id: number
+  imdb_id: string
+  variant: string
+  role: string
+  lang_iso2: string
+}
+
+/** The resolved vault_media preview for a matched, manual or orphan row. */
+export type VaultImportMediaPreview = {
+  media_type: string
+  title: string
+  year: number
+  tmdb_id: number
+  tvdb_id: number
+  imdb_id: string
+  original_language_iso2: string
+  vault_folder_path: string
+}
+
+/** One preview row from POST /api/vault/import/scan. */
+export type VaultImportRow = {
+  path: string
+  size: number
+  mtime_ns: number | string
+  /** matched | not_in_mirror | manual | already_in_vault | duplicate_conflict | unimportable */
+  status: string
+  reason: string
+  selectable: boolean
+  recommended: boolean
+  /** `filename_disagrees` for a manual match whose identity differs from the filename. */
+  warning: string
+  parsed: VaultImportParsed | null
+  vault_media: VaultImportMediaPreview | null
+  existing_track_id: number | null
+}
+
+/** POST /api/vault/import/scan response. */
+export type VaultImportScanResponse = {
+  vault_root: string
+  rows: VaultImportRow[]
+}
+
+/** One mirror-only candidate from GET /api/vault/import/search-titles. */
+export type VaultImportMatchItem = {
+  media_type: string
+  tmdb_id: number
+  tvdb_id: number
+  series_id: number
+  title: string
+  year: number
+  imdb_id: string
+}
+
+export type VaultImportSearchResponse = {
+  items: VaultImportMatchItem[]
+}
+
+export type VaultImportApplyMatch = {
+  media_type: string
+  tmdb_id?: number
+  tvdb_id?: number
+}
+
+export type VaultImportApplyRow = {
+  path: string
+  size: number
+  /** Decimal string kept exact from the scan response, emitted as a JSON number. */
+  mtime_ns: number | string
+  match: VaultImportApplyMatch | null
+}
+
+export type VaultImportApplyResult = {
+  path: string
+  status: string
+  code?: string
+  message?: string
+  track_id?: number
+  vault_media_id?: number
+  set_id?: number
+}
+
+export type VaultImportApplyResponse = {
+  results: VaultImportApplyResult[]
+  imported: number
+  failed: number
+}
+
 /**
  * Public status of GET /api/sync/jobs. `held` means the approval is recorded and
  * the job exists but waits for its target to become eligible — it is not
@@ -2485,10 +2603,26 @@ export class ApiError extends Error {
 /** Event dispatched on 401 so the app shell can bounce to /login. */
 export const UNAUTHORIZED_EVENT = 'dubarr:unauthorized'
 
-type RequestOptions = RequestInit & { timeoutMs?: number }
+type RequestOptions = RequestInit & {
+  timeoutMs?: number
+  /**
+   * Optional JSON text rewrite applied before parsing (never on the wire):
+   * Vault Import uses it to keep the int64 `mtime_ns` token exact, because
+   * `Number` rounds nanoseconds past `MAX_SAFE_INTEGER`.
+   */
+  transformJsonText?: (text: string) => string
+}
+
+function quoteImportMtimeNS(text: string): string {
+  return text.replace(/("mtime_ns"\s*:\s*)(-?\d+)/g, '$1"$2"')
+}
+
+function unquoteImportMtimeNS(text: string): string {
+  return text.replace(/("mtime_ns"\s*:\s*)"(-?\d+)"/g, '$1$2')
+}
 
 async function request<T>(path: string, init: RequestOptions = {}): Promise<T> {
-  const { timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS, signal, ...rest } = init
+  const { timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS, signal, transformJsonText, ...rest } = init
   return withTimeout(timeoutMs, signal ?? undefined, async (mergedSignal) => {
     const headers = new Headers(rest.headers)
     if (rest.body !== undefined && !headers.has('Content-Type')) {
@@ -2537,6 +2671,10 @@ async function request<T>(path: string, init: RequestOptions = {}): Promise<T> {
     }
 
     if (response.status === 204) return undefined as T
+    if (transformJsonText) {
+      const text = await response.text()
+      return JSON.parse(transformJsonText(text)) as T
+    }
     return (await response.json()) as T
   })
 }
@@ -2737,6 +2875,29 @@ export const api = {
     request<VaultReferenceCompressApplyResponse>('/api/vault/references/compress/apply', {
       method: 'POST',
       body: JSON.stringify({ plan_id: planId, plan_hash: planHash, confirm: true }),
+      timeoutMs: EXTENDED_REQUEST_TIMEOUT_MS,
+    }),
+  /** Vault Import readiness and the one configured vault root (read-only). */
+  vaultImportStatus: () => request<VaultImportStatusResponse>('/api/vault/import/status'),
+  /** Read-only scan of the vault root; overrides carry mirror-only manual matches. */
+  vaultImportScan: (overrides: VaultImportOverride[] = []) =>
+    request<VaultImportScanResponse>('/api/vault/import/scan', {
+      method: 'POST',
+      body: JSON.stringify({ overrides }),
+      timeoutMs: EXTENDED_REQUEST_TIMEOUT_MS,
+      // Keep int64 mtime_ns exact as a decimal string until apply emits it.
+      transformJsonText: quoteImportMtimeNS,
+    }),
+  /** Mirror-only manual-match picker; no arr network call. */
+  vaultImportSearchTitles: (q: string) =>
+    request<VaultImportSearchResponse>(
+      `/api/vault/import/search-titles?q=${encodeURIComponent(q)}`,
+    ),
+  /** Rebuilds the catalogue for the selected rows, one transaction per file. */
+  vaultImportApply: (rows: VaultImportApplyRow[]) =>
+    request<VaultImportApplyResponse>('/api/vault/import/apply', {
+      method: 'POST',
+      body: unquoteImportMtimeNS(JSON.stringify({ rows })),
       timeoutMs: EXTENDED_REQUEST_TIMEOUT_MS,
     }),
   syncJobs: (query: SyncJobStatus | SyncJobsQuery = {}) => {

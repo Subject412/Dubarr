@@ -22,6 +22,7 @@ import { SyncPage } from './pages/Sync'
 import { SystemPage } from './pages/System'
 import { TokensPage } from './pages/Tokens'
 import { VaultPage } from './pages/Vault'
+import { VaultImportPage } from './pages/VaultImport'
 
 /**
  * Route gate: /api/auth/status decides whether the appliance needs first-run
@@ -109,6 +110,7 @@ function App() {
               old bookmark's landing point and redirects to Radarr.
             */}
             <Route path="/vault" element={<VaultPage />} />
+            <Route path="/vault/import" element={<VaultImportPage />} />
             <Route path="/library" element={<Navigate to="/library/radarr" replace />} />
             <Route path="/library/radarr" element={<RadarrPage />} />
             <Route path="/library/radarr/:id" element={<RadarrDetailPage />} />

@@ -1,5 +1,6 @@
 import { screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { Route, Routes } from 'react-router-dom'
 import { describe, expect, it, vi } from 'vitest'
 import { VaultPage } from '../pages/Vault'
 import { isMethod, jsonResponse, renderWithProviders } from '../test/helpers'
@@ -54,9 +55,15 @@ const items = [
   },
 ]
 
-function vaultFetch(itemsBody: unknown = { items }) {
+function vaultFetch(
+  itemsBody: unknown = { items },
+  importStatus: unknown = { ready: true, vault_root: '/vault', reasons: [] },
+) {
   return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
+    if (url.endsWith('/api/vault/import/status') && isMethod(init, 'GET')) {
+      return jsonResponse(importStatus)
+    }
     if (url.endsWith('/api/vault') && isMethod(init, 'GET')) {
       return jsonResponse(itemsBody)
     }
@@ -178,5 +185,69 @@ describe('vault page', () => {
     expect(await screen.findByText('Vault is empty')).toBeInTheDocument()
     expect(screen.getByText(/fills as approvals complete/i)).toBeInTheDocument()
     expect(screen.getByText('0 tracks')).toBeInTheDocument()
+  })
+
+  it('offers Import media in the toolbar and empty state, linking to /vault/import', async () => {
+    vi.stubGlobal('fetch', vaultFetch({ items: [] }))
+    const user = userEvent.setup()
+    renderWithProviders(
+      <Routes>
+        <Route path="/vault" element={<VaultPage />} />
+        <Route path="/vault/import" element={<div>import-page</div>} />
+      </Routes>,
+      { route: '/vault' },
+    )
+
+    const empty = await screen.findByTestId('vault-empty')
+    const emptyAction = within(empty).getByRole('button', { name: 'Import media' })
+    expect(emptyAction).toBeEnabled()
+    const toolbar = screen.getByTestId('vault-import-toolbar-action')
+    expect(within(toolbar).getByRole('button', { name: 'Import media' })).toBeEnabled()
+
+    await user.click(emptyAction)
+    expect(await screen.findByText('import-page')).toBeInTheDocument()
+  })
+
+  it('disables Import media with the server reason and links when not ready', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vaultFetch(
+        { items: [] },
+        {
+          ready: false,
+          vault_root: '/vault',
+          reasons: [
+            {
+              code: 'arr_not_configured',
+              message: 'Configure an enabled Radarr or Sonarr connection',
+              link: 'settings-connections',
+            },
+            {
+              code: 'library_not_synced',
+              message: 'Sync the library from Radarr or Sonarr',
+              link: 'library-refresh',
+            },
+          ],
+        },
+      ),
+    )
+    renderWithProviders(<VaultPage />, { route: '/vault' })
+
+    const notice = await screen.findByTestId('vault-import-unavailable')
+    expect(
+      within(notice).getByText(/Configure an enabled Radarr or Sonarr connection/),
+    ).toBeInTheDocument()
+    expect(
+      within(notice).getByRole('link', { name: 'Settings → Connections' }),
+    ).toHaveAttribute('href', '/settings?section=arr.radarr')
+    expect(within(notice).getByRole('link', { name: 'Library Refresh' })).toHaveAttribute(
+      'href',
+      '/library/radarr',
+    )
+
+    const empty = await screen.findByTestId('vault-empty')
+    expect(within(empty).getByRole('button', { name: 'Import media' })).toBeDisabled()
+    const toolbar = screen.getByTestId('vault-import-toolbar-action')
+    expect(within(toolbar).getByRole('button', { name: 'Import media' })).toBeDisabled()
   })
 })

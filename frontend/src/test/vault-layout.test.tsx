@@ -152,6 +152,9 @@ const PLAN = {
 function mockVault(itemsBody: unknown = ITEMS, plan: unknown = PLAN) {
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
+    if (url.endsWith('/api/vault/import/status') && isMethod(init, 'GET')) {
+      return jsonResponse({ ready: true, vault_root: '/vault', reasons: [] })
+    }
     if (url.includes('/api/vault/organise/preview') && isMethod(init, 'POST')) {
       return jsonResponse(plan)
     }

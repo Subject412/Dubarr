@@ -152,6 +152,9 @@ function deferred<T>() {
 function mockOrganise(handlers: Handlers = {}) {
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
+    if (url.endsWith('/api/vault/import/status') && isMethod(init, 'GET')) {
+      return jsonResponse({ ready: true, vault_root: '/vault', reasons: [] })
+    }
     if (url.includes('/api/vault/organise/preview') && isMethod(init, 'POST')) {
       return handlers.preview?.() ?? jsonResponse(CLEAN_PLAN)
     }
@@ -213,6 +216,8 @@ describe('vault organise preview and apply (#47)', () => {
     expect(screen.getAllByText('/vault/Shrek (2001)/Shrek (2001).pl.mka').length).toBeGreaterThan(0)
     expect(screen.getAllByText('cannot move').length).toBe(2)
     expect(screen.getAllByText('Another track would get this same name.').length).toBe(2)
+    expect(screen.getByText(/fixed Audio Vault filename contract/)).toBeInTheDocument()
+    expect(screen.queryByText(/Vault naming/)).toBeNull()
 
     // The conflict is called out above the table, with the tracks involved.
     expect(
@@ -272,8 +277,8 @@ describe('vault organise preview and apply (#47)', () => {
       ),
     ).toBeInTheDocument()
     expect(screen.getByText(/1 file is missing from disk and cannot be moved/)).toBeInTheDocument()
-    // A missing file is never described as already matching the pattern.
-    expect(screen.queryByText('Already matches the pattern.')).toBeNull()
+    // A missing file is never described as already matching the fixed contract.
+    expect(screen.queryByText('Already matches the fixed filename contract.')).toBeNull()
 
     const menu = await openVaultMenu(user)
     expect(
@@ -415,6 +420,24 @@ describe('vault organise preview and apply (#47)', () => {
     expect(
       within(menu).getByRole('menuitem', { name: 'Apply changes (preview first)' }),
     ).toBeDisabled()
+  })
+
+  it('names the fixed filename contract for a name_invalid refusal', async () => {
+    const user = userEvent.setup()
+    mockOrganise({
+      apply: () =>
+        jsonResponse({ code: 'name_invalid', error: 'track 7 has no TMDB id' }, 409),
+    })
+    renderWithProviders(<VaultPage />, { route: '/vault' })
+
+    await runPreview(user)
+    await confirmApply(user, /^Yes, move/)
+
+    expect(
+      await screen.findByText(/fixed filename contract cannot name these tracks/i),
+    ).toBeInTheDocument()
+    expect(screen.getByText(/track 7 has no TMDB id/)).toBeInTheDocument()
+    expect(screen.queryByText(/Vault naming/)).toBeNull()
   })
 
   it('explains a muxing job instead of a bare 409', async () => {

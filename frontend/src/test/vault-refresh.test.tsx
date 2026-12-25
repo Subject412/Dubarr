@@ -41,6 +41,9 @@ function mockVault(items: unknown[], gate: Promise<void>) {
   let vaultCalls = 0
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
+    if (url.endsWith('/api/vault/import/status') && isMethod(init, 'GET')) {
+      return jsonResponse({ ready: true, vault_root: '/vault', reasons: [] })
+    }
     if (url.endsWith('/api/vault') && isMethod(init, 'GET')) {
       vaultCalls += 1
       if (vaultCalls > 1) await gate
