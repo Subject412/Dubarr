@@ -1,47 +1,27 @@
-// Package naming renders Dubarr's arr-style vault name patterns.
+// Package naming owns Dubarr's fixed vault filename contract.
 //
-// Dubarr names audio tracks, not releases: a template produces the *stem* of a
-// vault file and never its extension. Every archived file ends in
-// ".<iso2>.mka" (schema.sql, audio_tracks.file_path, and vault.Writer at
-// publish time), so [VaultPath] is the only function here that appends the
-// suffix and {Language} is deliberately not a token: a token that could
-// contradict the suffix would be a foot-gun, not a feature.
+// Dubarr names audio tracks, not releases. A vault file has exactly one
+// canonical basename:
 //
-// Grammar: literal text plus {Token} placeholders. Token names are matched
-// case-insensitively and render in canonical form:
+//	Movie:   <Title> (<Year>) [tmdb-<id>] [imdb-<id>] [<Variant>] [<Role>].<lang>.mka
+//	Episode: <Title> - S<Season:00>E<Episode:00> [tvdb-<id>] [imdb-<id>] [<Variant>] [<Role>].<lang>.mka
 //
-//	{Title} {Year} {Season:00} {Episode:00} {Episode Title}
-//	{Variant} {Codec} {Channels} {TmdbId} {TvdbId} {ImdbId}
-//
-// The ID tokens carry the ids the arr mirror already stores, rendered bare
-// ("129", "tt0245429") so the template supplies the decoration: a folder name
-// and a file name can then share one spelling. An id the mirror does not know
-// renders empty and drops its group, never "0".
-//
-// Only {Season} and {Episode} take a modifier, and only zero padding (":00" is
-// two digits, ":000" three). Anything else — an unknown token, a rejected token
-// ({Language}, {Lang}, {ISO2}, {Ext}, {Extension}, {Original Title}), a stray
-// brace, a modifier on a token that has no number — is a validation error the
-// settings layer refuses at save time.
-//
-// Rendering order is fixed so every caller agrees: substitute (empty string for
-// an unknown value, never "0"/"nil"), drop the separators an empty token
-// orphaned, remove empty optional groups ((), [], {}) until stable, tidy the
-// space an empty token left just inside a surviving group ("[ 5.1]" ->
-// "[5.1]"), collapse spaces and dangling dashes, clean, then reject an
-// empty/reserved/over-long stem or one that already ends in .mka. [Parse] also
-// refuses at save time a pattern that is statically over the byte cap or that
-// ends in ".mka" itself.
-//
-// The other direction is [FilenameIDs]: an arr-style *release* name carries the
-// same ids as `{tmdb-808}`/`[tmdb-808]` tokens, and reading them is how a source
-// file proves its identity without asking an arr to parse it.
+// The year and IMDb brackets are optional (omitted when unknown); the primary
+// id, variant, role and two-letter language suffix are mandatory. [Render]
+// produces the stem without ".<lang>.mka"; [VaultPath] is the only function
+// that appends the language suffix and container extension. [Parse] is the
+// strict inverse: it accepts a basename only when re-rendering the parsed
+// values reproduces it byte-for-byte.
 //
 // The cleaning rules are adapted from Sonarr's
 // NzbDrone.Core/Organizer/{FileNameBuilder,FileNameValidationService} and
 // Radarr's Organizer/FileNameBuilder — the behaviours, not the classes: Linux is
 // the only supported platform (ADR-0016), but a vault is routinely shared over
 // SMB, so Windows-reserved names are still refused.
+//
+// The other direction is [FilenameIDs]: an arr-style *release* name carries the
+// same ids as `{tmdb-808}`/`[tmdb-808]` tokens, and reading them is how a source
+// file proves its identity without asking an arr to parse it.
 package naming
 
 import (
@@ -69,401 +49,433 @@ const (
 	VaultSuffix = ".mka"
 )
 
-// Track is everything a template may read. Empty strings and non-positive
-// numbers render as the empty string, never as "0"/"nil": an unmatched episode
-// title (ADR-0014 forbids inventing metadata) must leave a clean name behind,
-// not the literal text "0".
-type Track struct {
-	Title        string
-	EpisodeTitle string
-	Variant      string
-	Codec        string
-	Channels     string
-	LangISO2     string
-	Year         int
-	Season       int
-	Episode      int
-	// TMDBID, TVDBID and IMDBID are the ids the arr mirror stores
-	// (vault_media.tmdb_id/tvdb_id, arr_library_cache.imdb_id). A non-positive
-	// number or an empty string is "the mirror does not know it": the token
-	// renders empty and never "0".
-	TMDBID int
-	TVDBID int
-	IMDBID string
-}
-
-type token int
-
 const (
-	tokenLiteral token = iota
-	tokenTitle
-	tokenYear
-	tokenSeason
-	tokenEpisode
-	tokenEpisodeTitle
-	tokenVariant
-	tokenCodec
-	tokenChannels
-	tokenTMDB
-	tokenTVDB
-	tokenIMDB
+	mediaTypeMovie  = "movie"
+	mediaTypeSeries = "series"
 )
 
-// canonical token names, used by the error text and the UI's token list.
-var tokenNames = map[token]string{
-	tokenTitle:        "Title",
-	tokenYear:         "Year",
-	tokenSeason:       "Season",
-	tokenEpisode:      "Episode",
-	tokenEpisodeTitle: "Episode Title",
-	tokenVariant:      "Variant",
-	tokenCodec:        "Codec",
-	tokenChannels:     "Channels",
-	tokenTMDB:         "TmdbId",
-	tokenTVDB:         "TvdbId",
-	tokenIMDB:         "ImdbId",
-}
-
-// TokenList is the documented token set, in the order the settings UI lists it.
-const TokenList = "{Title}, {Year}, {Season:00}, {Episode:00}, {Episode Title}, {Variant}, {Codec}, {Channels}, {TmdbId}, {TvdbId}, {ImdbId}"
-
-var tokenByName = map[string]token{
-	"title":         tokenTitle,
-	"year":          tokenYear,
-	"season":        tokenSeason,
-	"episode":       tokenEpisode,
-	"episode title": tokenEpisodeTitle,
-	"variant":       tokenVariant,
-	"codec":         tokenCodec,
-	"channels":      tokenChannels,
-	"tmdbid":        tokenTMDB,
-	"tvdbid":        tokenTVDB,
-	"imdbid":        tokenIMDB,
-}
-
-// rejectedTokens are named individually because they are the tokens an arr user
-// reaches for first. Refusing them with a reason is friendlier than "unknown".
-var rejectedTokens = map[string]struct{}{
-	"language":       {},
-	"lang":           {},
-	"iso2":           {},
-	"ext":            {},
-	"extension":      {},
-	"original title": {},
-}
-
-// part is one literal run or one token placeholder.
-type part struct {
-	lit string
-	tok token
-	pad int
-}
-
-// Template is a parsed pattern. The zero value renders nothing and is rejected
-// by Render.
-type Template struct {
-	raw   string
-	parts []part
-}
-
-// Raw returns the pattern as written, for audit detail and error messages.
-func (t Template) Raw() string { return t.raw }
-
-// Parse turns a pattern into a Template, enforcing the token whitelist, the
-// modifier rules and the static rules a pattern can never satisfy (a trailing
-// ".mka", a minimum rendered length over [MaxStemBytes]). It performs no
-// rendering, so a template that parses may still be refused by [Validate] or
-// [Template.Render] for what its values produce.
-func Parse(raw string) (Template, error) {
-	tmpl := Template{raw: raw}
-	var lit strings.Builder
-	flush := func() {
-		if lit.Len() > 0 {
-			tmpl.parts = append(tmpl.parts, part{lit: lit.String()})
-			lit.Reset()
-		}
-	}
-
-	for i := 0; i < len(raw); {
-		switch raw[i] {
-		case '{':
-			end := strings.IndexByte(raw[i+1:], '}')
-			if end < 0 {
-				return Template{}, fmt.Errorf("unclosed '{' in %q", raw)
-			}
-			flush()
-			p, err := parseToken(raw[i+1 : i+1+end])
-			if err != nil {
-				return Template{}, err
-			}
-			tmpl.parts = append(tmpl.parts, p)
-			i += end + 2
-		case '}':
-			return Template{}, fmt.Errorf("unmatched '}' in %q", raw)
-		default:
-			lit.WriteByte(raw[i])
-			i++
-		}
-	}
-	flush()
-	if err := tmpl.checkStatic(); err != nil {
-		return Template{}, err
-	}
-	return tmpl, nil
-}
-
-// checkStatic refuses a pattern that cannot render a legal stem for *any*
-// track, so a hopeless pattern fails at save time instead of on the first
-// file: the literal bytes plus one byte per token (the shortest a value can
-// render) must fit [MaxStemBytes], and the pattern must not already end in
-// ".mka" because [VaultPath] appends ".<iso2>.mka" ("….mka.pl.mka").
+// Track is everything the fixed vault filename contract reads.
 //
-// A pattern that only grows past the cap once real values are substituted is a
-// per-file error in [cleanStem], not a pattern error.
-func (t Template) checkStatic() error {
-	if len(t.parts) == 0 {
-		return nil // a blank pattern renders nothing; Validate refuses it.
-	}
-	minBytes := 0
-	for _, p := range t.parts {
-		if p.tok == tokenLiteral {
-			minBytes += len(p.lit)
-			continue
-		}
-		minBytes++
-	}
-	if minBytes > MaxStemBytes {
-		return fmt.Errorf("the pattern renders at least %d bytes; the limit is %d", minBytes, MaxStemBytes)
-	}
-	last := t.parts[len(t.parts)-1]
-	if last.tok == tokenLiteral && strings.EqualFold(filepath.Ext(strings.TrimSpace(last.lit)), VaultSuffix) {
-		return fmt.Errorf("the pattern must not end in %s: the vault appends .<language>%s", VaultSuffix, VaultSuffix)
-	}
-	return nil
+// Variant is the persisted audio_tracks.variant value ("dubbing", "lektor",
+// "original", "standard", "commentary"); Role is the persisted
+// audio_tracks.track_role value ("archival", "reference"). Render maps both
+// bijectively to their bracket tokens and refuses anything else.
+type Track struct {
+	Title    string
+	Year     int
+	Season   int
+	Episode  int
+	TMDBID   int
+	TVDBID   int
+	IMDBID   string
+	Variant  string
+	LangISO2 string
+	Role     string
 }
 
-func parseToken(body string) (part, error) {
-	name, modifier := body, ""
-	if idx := strings.IndexByte(body, ':'); idx >= 0 {
-		name, modifier = body[:idx], body[idx+1:]
-	}
-	written := strings.TrimSpace(name)
-	key := tokenKey(name)
-
-	if _, rejected := rejectedTokens[key]; rejected {
-		return part{}, fmt.Errorf("`{%s}` is not available: vault files always end in `.<language>%s`.", written, VaultSuffix)
-	}
-	tok, known := tokenByName[key]
-	if !known {
-		return part{}, fmt.Errorf("unknown token {%s}; available tokens are %s", written, TokenList)
-	}
-	if tok != tokenSeason && tok != tokenEpisode {
-		if modifier != "" {
-			return part{}, fmt.Errorf("modifier :%s is not supported on {%s}; only {Season:00} and {Episode:00} take zero padding",
-				modifier, tokenNames[tok])
-		}
-		return part{tok: tok}, nil
-	}
-	if modifier == "" {
-		return part{tok: tok}, nil
-	}
-	if !isZeroPad(modifier) {
-		return part{}, fmt.Errorf("modifier :%s is not supported on {%s}; only zero padding like :00 or :000",
-			modifier, tokenNames[tok])
-	}
-	return part{tok: tok, pad: len(modifier)}, nil
+// Parsed is the strict inverse of Render: the values recovered from a
+// canonical basename. Variant and Role are the persisted lowercase values, not
+// the bracket tokens.
+type Parsed struct {
+	MediaType string
+	Title     string
+	Year      int
+	Season    int
+	Episode   int
+	TMDBID    int
+	TVDBID    int
+	IMDBID    string
+	Variant   string
+	Role      string
+	LangISO2  string
 }
 
-// tokenKey normalises a written token name: case-insensitive, internal runs of
-// whitespace collapsed, so "{Episode  Title}" is the same token as
-// "{Episode Title}".
-func tokenKey(name string) string {
-	return strings.ToLower(strings.Join(strings.Fields(name), " "))
+// Variant and role token maps. Keys are the persisted lowercase values; values
+// are the exact bracket tokens. Both directions are closed.
+var variantTokens = map[string]string{
+	"dubbing":    "Dubbing",
+	"lektor":     "Lektor",
+	"original":   "Original",
+	"standard":   "Standard",
+	"commentary": "Commentary",
 }
 
-func isZeroPad(modifier string) bool {
-	if modifier == "" {
-		return false
-	}
-	for i := 0; i < len(modifier); i++ {
-		if modifier[i] != '0' {
-			return false
-		}
-	}
-	return true
+var variantValues = map[string]string{
+	"Dubbing":    "dubbing",
+	"Lektor":     "lektor",
+	"Original":   "original",
+	"Standard":   "standard",
+	"Commentary": "commentary",
 }
 
-// Render produces the stem for tr. It is the only entry point a caller needs:
-// Parse already refused an unknown token, and Render refuses whatever the
-// resulting name cannot be.
-func (t Template) Render(tr Track) (string, error) {
-	return t.render(tr)
+var roleTokens = map[string]string{
+	"archival":  "Archival",
+	"reference": "Reference",
 }
 
-func (t Template) render(tr Track) (string, error) {
-	pieces := make([]piece, 0, len(t.parts))
-	for _, p := range t.parts {
-		if p.tok == tokenLiteral {
-			pieces = append(pieces, piece{text: p.lit})
-			continue
-		}
-		value := p.tok.value(tr, p.pad)
-		pieces = append(pieces, piece{text: value, token: true, empty: value == ""})
-	}
+var roleValues = map[string]string{
+	"Archival":  "archival",
+	"Reference": "reference",
+}
 
-	// An empty token takes the separator run *before* it with it, which is the
-	// arr behaviour: "... - {Episode Title} [{Variant} ...]" must lose the
-	// " - " rather than leave a dangling dash when the episode title is
-	// unknown, while the space that introduces "[..." stays, so the documented
-	// result is "The Office - S02E03 [Lektor EAC3 2.0]". An optional group the
-	// empty token leaves behind ("()", "[]") goes in the collapse step below.
-	for i := range pieces {
-		if !pieces[i].empty {
-			continue
-		}
-		if i > 0 && !pieces[i-1].token {
-			pieces[i-1].text = strings.TrimRight(pieces[i-1].text, separatorChars)
-		}
+// Render produces the canonical stem (without ".<lang>.mka") for mediaType,
+// which must be "movie" or "series". A missing primary id, invalid variant or
+// role, bad language, empty title or unusable stem is an error.
+func Render(mediaType string, tr Track) (string, error) {
+	if mediaType != mediaTypeMovie && mediaType != mediaTypeSeries {
+		return "", fmt.Errorf("unknown media type %q: want %q or %q", mediaType, mediaTypeMovie, mediaTypeSeries)
+	}
+	if !validLangISO2(tr.LangISO2) {
+		return "", fmt.Errorf("language %q must be exactly two lowercase ASCII letters", tr.LangISO2)
+	}
+	variant, err := variantToken(tr.Variant)
+	if err != nil {
+		return "", err
+	}
+	role, err := roleToken(tr.Role)
+	if err != nil {
+		return "", err
+	}
+	title := CleanTitle(tr.Title)
+	if title == "" {
+		return "", errors.New("title is empty after cleaning")
 	}
 
 	var b strings.Builder
-	for _, p := range pieces {
-		if p.empty {
-			continue
+	b.WriteString(title)
+	imdb := canonicalIMDB(tr.IMDBID)
+
+	switch mediaType {
+	case mediaTypeMovie:
+		if tr.TMDBID <= 0 {
+			return "", fmt.Errorf("movie requires a tmdb id; got %d", tr.TMDBID)
 		}
-		b.WriteString(p.text)
+		if tr.Year > 0 {
+			if tr.Year > 9999 {
+				return "", fmt.Errorf("movie year %d must be at most four digits", tr.Year)
+			}
+			fmt.Fprintf(&b, " (%04d)", tr.Year)
+		}
+		fmt.Fprintf(&b, " [tmdb-%d]", tr.TMDBID)
+		if imdb != "" {
+			fmt.Fprintf(&b, " [imdb-%s]", imdb)
+		}
+		fmt.Fprintf(&b, " [%s] [%s]", variant, role)
+	case mediaTypeSeries:
+		if tr.TVDBID <= 0 {
+			return "", fmt.Errorf("series requires a tvdb id; got %d", tr.TVDBID)
+		}
+		if tr.Season < 0 {
+			return "", fmt.Errorf("series season must not be negative; got %d", tr.Season)
+		}
+		if tr.Episode <= 0 {
+			return "", fmt.Errorf("series episode must be positive; got %d", tr.Episode)
+		}
+		fmt.Fprintf(&b, " - S%02dE%02d", tr.Season, tr.Episode)
+		fmt.Fprintf(&b, " [tvdb-%d]", tr.TVDBID)
+		if imdb != "" {
+			fmt.Fprintf(&b, " [imdb-%s]", imdb)
+		}
+		fmt.Fprintf(&b, " [%s] [%s]", variant, role)
 	}
-	rendered := collapse(b.String())
-
-	return cleanStem(rendered)
+	return cleanStem(b.String())
 }
 
-type piece struct {
-	text  string
-	token bool
-	empty bool
+func validLangISO2(s string) bool {
+	if len(s) != 2 {
+		return false
+	}
+	return s[0] >= 'a' && s[0] <= 'z' && s[1] >= 'a' && s[1] <= 'z'
 }
 
-// separatorChars are the characters a template uses as decoration around a
-// token. They are dropped next to an empty token and trimmed from a stem's ends.
-const separatorChars = " -._"
+func variantToken(v string) (string, error) {
+	tok, ok := variantTokens[strings.ToLower(strings.TrimSpace(v))]
+	if !ok {
+		return "", fmt.Errorf("unknown variant %q: want one of dubbing, lektor, original, standard, commentary", v)
+	}
+	return tok, nil
+}
 
-func (tok token) value(tr Track, pad int) string {
-	switch tok {
-	case tokenTitle:
-		return CleanTitle(tr.Title)
-	case tokenYear:
-		if tr.Year <= 0 {
-			return ""
-		}
-		return strconv.Itoa(tr.Year)
-	case tokenSeason:
-		return padNumber(tr.Season, pad, "season")
-	case tokenEpisode:
-		return padNumber(tr.Episode, pad, "episode")
-	case tokenEpisodeTitle:
-		return CleanTitle(tr.EpisodeTitle)
-	case tokenVariant:
-		return variantLabel(tr.Variant)
-	case tokenCodec:
-		return CleanTitle(strings.ToUpper(strings.TrimSpace(tr.Codec)))
-	case tokenChannels:
-		return CleanTitle(strings.TrimSpace(tr.Channels))
-	case tokenTMDB:
-		return idValue(tr.TMDBID)
-	case tokenTVDB:
-		return idValue(tr.TVDBID)
-	case tokenIMDB:
-		// Rendered verbatim: the mirror stores IMDb's own "tt…" spelling and a
-		// token must not add or strip a prefix. The store refuses an id with a
-		// path separator (arrsync), and the rendered stem is cleaned anyway.
-		return strings.TrimSpace(tr.IMDBID)
+func roleToken(v string) (string, error) {
+	tok, ok := roleTokens[strings.ToLower(strings.TrimSpace(v))]
+	if !ok {
+		return "", fmt.Errorf("unknown role %q: want archival or reference", v)
+	}
+	return tok, nil
+}
+
+// canonicalIMDB returns the id only when it is exactly lowercase "tt" plus
+// seven or eight digits; the IMDb bracket is optional and omitted otherwise.
+func canonicalIMDB(v string) string {
+	v = strings.TrimSpace(v)
+	if reCanonicalIMDB.MatchString(v) {
+		return v
 	}
 	return ""
 }
 
-// idValue renders a numeric id bare, and the empty string when the mirror does
-// not know it. The template owns the decoration ("[{TmdbId}]"), so the token
-// works the same in a folder name and in a file name.
-func idValue(n int) string {
-	if n <= 0 {
-		return ""
+// Parse reads a canonical basename including ".<lang>.mka". It is strict and
+// right-anchored: group order and token casing must match Render exactly, and
+// the final check requires Render(parsed) to reproduce the input byte-for-byte.
+func Parse(fileName string) (Parsed, error) {
+	if fileName == "" {
+		return Parsed{}, errors.New("filename is empty")
 	}
-	return strconv.Itoa(n)
+	if strings.ContainsAny(fileName, `/\`) {
+		return Parsed{}, fmt.Errorf("filename %q must be a basename, not a path", fileName)
+	}
+	if !strings.HasSuffix(fileName, VaultSuffix) {
+		return Parsed{}, fmt.Errorf("filename %q must end in %s", fileName, VaultSuffix)
+	}
+	base := strings.TrimSuffix(fileName, VaultSuffix)
+	if len(base) < 3 || base[len(base)-3] != '.' {
+		return Parsed{}, fmt.Errorf("filename %q is missing the .<language> suffix", fileName)
+	}
+	lang := base[len(base)-2:]
+	if !validLangISO2(lang) {
+		return Parsed{}, fmt.Errorf("language suffix %q must be two lowercase ASCII letters", lang)
+	}
+	rest := base[:len(base)-3]
+	if rest == "" {
+		return Parsed{}, errors.New("filename is missing a title and groups")
+	}
+
+	roleTok, rest, err := popBracketGroup(rest, "role")
+	if err != nil {
+		return Parsed{}, err
+	}
+	role, ok := roleValues[roleTok]
+	if !ok {
+		if _, isVariant := variantValues[roleTok]; isVariant {
+			return Parsed{}, fmt.Errorf("missing role group before [%s]; want [Archival] or [Reference]", roleTok)
+		}
+		return Parsed{}, fmt.Errorf("unknown or non-canonical role bracket [%s]; want [Archival] or [Reference]", roleTok)
+	}
+
+	variantTok, rest, err := popBracketGroup(rest, "variant")
+	if err != nil {
+		return Parsed{}, err
+	}
+	variant, ok := variantValues[variantTok]
+	if !ok {
+		return Parsed{}, fmt.Errorf("unknown or non-canonical variant bracket [%s]", variantTok)
+	}
+
+	var imdb string
+	if content, after, ok := peekBracketGroup(rest); ok {
+		lower := strings.ToLower(content)
+		if strings.HasPrefix(content, "imdb-") {
+			value := content[len("imdb-"):]
+			if !reCanonicalIMDB.MatchString(value) {
+				return Parsed{}, fmt.Errorf("invalid imdb id bracket [%s]: want [imdb-tt] plus 7 or 8 digits", content)
+			}
+			imdb = value
+			rest = after
+		} else if strings.HasPrefix(lower, "imdb-") || lower == "imdb" {
+			return Parsed{}, fmt.Errorf("non-canonical imdb id bracket [%s]: provider prefix and tt must be lowercase", content)
+		}
+	}
+
+	primaryTok, rest, err := popBracketGroup(rest, "primary id")
+	if err != nil {
+		return Parsed{}, err
+	}
+	lowerPrimary := strings.ToLower(primaryTok)
+	var (
+		mediaType string
+		tmdbID    int
+		tvdbID    int
+	)
+	switch {
+	case strings.HasPrefix(primaryTok, "tmdb-"):
+		mediaType = mediaTypeMovie
+		tmdbID, err = canonicalNumericID(primaryTok[len("tmdb-"):], "tmdb")
+		if err != nil {
+			return Parsed{}, err
+		}
+	case strings.HasPrefix(primaryTok, "tvdb-"):
+		mediaType = mediaTypeSeries
+		tvdbID, err = canonicalNumericID(primaryTok[len("tvdb-"):], "tvdb")
+		if err != nil {
+			return Parsed{}, err
+		}
+	case strings.HasPrefix(lowerPrimary, "imdb-"):
+		return Parsed{}, fmt.Errorf("duplicate or misplaced imdb id bracket [%s]", primaryTok)
+	case strings.HasPrefix(lowerPrimary, "tmdb-") || strings.HasPrefix(lowerPrimary, "tvdb-"):
+		return Parsed{}, fmt.Errorf("non-canonical primary id bracket [%s]: provider prefix must be lowercase", primaryTok)
+	default:
+		return Parsed{}, fmt.Errorf("missing or unknown primary id bracket [%s]: want [tmdb-<id>] or [tvdb-<id>]", primaryTok)
+	}
+
+	p := Parsed{
+		MediaType: mediaType,
+		TMDBID:    tmdbID,
+		TVDBID:    tvdbID,
+		IMDBID:    imdb,
+		Variant:   variant,
+		Role:      role,
+		LangISO2:  lang,
+	}
+
+	switch mediaType {
+	case mediaTypeMovie:
+		if reAnyEpisodeMarker.MatchString(rest) {
+			return Parsed{}, fmt.Errorf("movie filename must not carry an episode marker: %q", rest)
+		}
+		title := rest
+		year := 0
+		if m := reTrailingYear.FindStringSubmatch(rest); m != nil {
+			digits := m[2]
+			if len(digits) != 4 {
+				return Parsed{}, fmt.Errorf("movie year (%s) must be exactly four digits", digits)
+			}
+			parsedYear, convErr := strconv.Atoi(digits)
+			if convErr != nil || parsedYear <= 0 {
+				return Parsed{}, fmt.Errorf("movie year (%s) is invalid", digits)
+			}
+			year = parsedYear
+			title = m[1]
+		}
+		if err := validateTitle(title); err != nil {
+			return Parsed{}, err
+		}
+		p.Title = title
+		p.Year = year
+	case mediaTypeSeries:
+		m := reEpisodeMarkerSuffix.FindStringSubmatch(rest)
+		if m == nil {
+			return Parsed{}, fmt.Errorf("series filename is missing a canonical episode marker ( - S##E##): %q", rest)
+		}
+		title := m[1]
+		season, convErr := strconv.Atoi(m[2])
+		if convErr != nil {
+			return Parsed{}, fmt.Errorf("series season %q is out of range", m[2])
+		}
+		episode, convErr := strconv.Atoi(m[3])
+		if convErr != nil {
+			return Parsed{}, fmt.Errorf("series episode %q is out of range", m[3])
+		}
+		if episode <= 0 {
+			return Parsed{}, fmt.Errorf("series episode must be positive; got %d", episode)
+		}
+		if reTrailingParenDigits.MatchString(title) {
+			return Parsed{}, fmt.Errorf("episode filename must not carry a year: %q", title)
+		}
+		if reAnyEpisodeMarker.MatchString(title) {
+			return Parsed{}, fmt.Errorf("episode title contains an episode marker: %q", title)
+		}
+		if err := validateTitle(title); err != nil {
+			return Parsed{}, err
+		}
+		p.Title = title
+		p.Season = season
+		p.Episode = episode
+	}
+
+	// Round-trip gate: the final authority for optional/required groups,
+	// padding, digits, title cleaning and case.
+	stem, err := Render(p.MediaType, Track{
+		Title:    p.Title,
+		Year:     p.Year,
+		Season:   p.Season,
+		Episode:  p.Episode,
+		TMDBID:   p.TMDBID,
+		TVDBID:   p.TVDBID,
+		IMDBID:   p.IMDBID,
+		Variant:  p.Variant,
+		LangISO2: p.LangISO2,
+		Role:     p.Role,
+	})
+	if err != nil {
+		return Parsed{}, fmt.Errorf("filename %q is not canonical: %w", fileName, err)
+	}
+	if expected := stem + "." + p.LangISO2 + VaultSuffix; expected != fileName {
+		return Parsed{}, fmt.Errorf("filename %q is not canonical: it would render as %q", fileName, expected)
+	}
+	return p, nil
 }
 
-// padNumber renders a season/episode number. A non-positive number is unknown:
-// movies have no season, and rendering "00" there would invent metadata. (The
-// consequence — season 0 "specials" render empty — is documented in the plan's
-// underdetermined list: the token struct carries ints, not optionals.)
-func padNumber(n, pad int, _ string) string {
-	if n <= 0 {
-		return ""
+// popBracketGroup removes the trailing " [group]" from s and returns the group
+// content and the remaining prefix.
+func popBracketGroup(s, label string) (string, string, error) {
+	content, rest, ok := peekBracketGroup(s)
+	if !ok {
+		return "", "", fmt.Errorf("missing or malformed %s group: expected a space-separated [group]", label)
 	}
-	if pad <= 0 {
-		return strconv.Itoa(n)
-	}
-	return fmt.Sprintf("%0*d", pad, n)
+	return content, rest, nil
 }
 
-// variantLabel is the display form of audio_tracks.variant. The column's CHECK
-// constraint makes the list closed, so an unexpected value is passed through
-// rather than guessed at.
-func variantLabel(v string) string {
-	switch strings.ToLower(strings.TrimSpace(v)) {
-	case "dubbing":
-		return "Dubbing"
-	case "lektor":
-		return "Lektor"
-	case "original":
-		return "Original"
-	case "standard":
-		return "Standard"
-	case "commentary":
-		return "Commentary"
+// peekBracketGroup inspects the trailing " [group]" without removing it.
+func peekBracketGroup(s string) (content, rest string, ok bool) {
+	if !strings.HasSuffix(s, "]") {
+		return "", s, false
 	}
-	return CleanTitle(strings.TrimSpace(v))
+	idx := strings.LastIndexByte(s, '[')
+	if idx <= 0 || s[idx-1] != ' ' {
+		return "", s, false
+	}
+	content = s[idx+1 : len(s)-1]
+	if content == "" || strings.ContainsAny(content, "[]") {
+		return "", s, false
+	}
+	return content, s[:idx-1], true
+}
+
+func canonicalNumericID(digits, provider string) (int, error) {
+	if digits == "" || !reDigits.MatchString(digits) {
+		return 0, fmt.Errorf("invalid %s id %q: want digits", provider, digits)
+	}
+	id, err := strconv.Atoi(digits)
+	if err != nil {
+		return 0, fmt.Errorf("invalid %s id %q: out of range", provider, digits)
+	}
+	if id <= 0 {
+		return 0, fmt.Errorf("%s id %d must be positive", provider, id)
+	}
+	if strconv.Itoa(id) != digits {
+		return 0, fmt.Errorf("non-canonical %s id %q: want %d", provider, digits, id)
+	}
+	return id, nil
+}
+
+func validateTitle(title string) error {
+	if title == "" {
+		return errors.New("title is empty")
+	}
+	if strings.TrimSpace(title) != title {
+		return fmt.Errorf("title %q is not clean: leading or trailing whitespace", title)
+	}
+	if cleaned := CleanTitle(title); cleaned != title {
+		return fmt.Errorf("title %q is not clean: it would render as %q", title, cleaned)
+	}
+	if strings.HasSuffix(title, "-") {
+		return fmt.Errorf("title %q has a trailing separator artefact", title)
+	}
+	if reIDTokenBracket.MatchString(title) {
+		return fmt.Errorf("title %q contains an id bracket", title)
+	}
+	if reTokenBracket.MatchString(title) {
+		return fmt.Errorf("title %q contains a role or variant bracket", title)
+	}
+	return nil
 }
 
 var (
-	reSpaces       = regexp.MustCompile(`[[:space:]]+`)
-	reEmptyParen   = regexp.MustCompile(`\([[:space:]]*\)`)
-	reEmptyBracket = regexp.MustCompile(`\[[[:space:]]*\]`)
-	reEmptyBrace   = regexp.MustCompile(`\{[[:space:]]*\}`)
-	reOpenGap      = regexp.MustCompile(`([(\[{])[[:space:]]+`)
-	reCloseGap     = regexp.MustCompile(`[[:space:]]+([)\]\}])`)
-	reDashRun      = regexp.MustCompile(`(?:[[:space:]]*-[[:space:]]*){2,}`)
+	reSpaces              = regexp.MustCompile(`[[:space:]]+`)
+	reCanonicalIMDB       = regexp.MustCompile(`^tt[0-9]{7,8}$`)
+	reDigits              = regexp.MustCompile(`^[0-9]+$`)
+	reTrailingYear        = regexp.MustCompile(`^(.*) \(([0-9]+)\)$`)
+	reTrailingParenDigits = regexp.MustCompile(` \([0-9]+\)$`)
+	reEpisodeMarkerSuffix = regexp.MustCompile(`^(.*) - S([0-9]{2,})E([0-9]{2,})$`)
+	reAnyEpisodeMarker    = regexp.MustCompile(`(?:^|[^[:alnum:]])S[0-9]+E[0-9]+`)
+	reIDTokenBracket      = regexp.MustCompile(`(?i)\[(?:tmdb|tvdb|imdb)-`)
+	reTokenBracket        = regexp.MustCompile(`(?i)\[(?:Archival|Reference|Dubbing|Lektor|Original|Standard|Commentary)\]`)
 )
-
-// collapse applies the documented cleanup until it stops changing the string:
-// empty groups, spaces just inside a surviving group, repeated spaces, repeated
-// dashes, dangling separators. Looping matters because removing one group can
-// expose another ("[ () ]").
-func collapse(s string) string {
-	for {
-		before := s
-		s = reEmptyParen.ReplaceAllString(s, "")
-		s = reEmptyBracket.ReplaceAllString(s, "")
-		s = reEmptyBrace.ReplaceAllString(s, "")
-		// An empty token inside a group leaves its neighbouring separator
-		// space behind ("[ 5.1]" when only {Channels} has a value), so the
-		// space next to the delimiter goes too.
-		s = reOpenGap.ReplaceAllString(s, "$1")
-		s = reCloseGap.ReplaceAllString(s, "$1")
-		s = reSpaces.ReplaceAllString(s, " ")
-		s = reDashRun.ReplaceAllString(s, " - ")
-		s = strings.Trim(s, " ")
-		s = strings.Trim(s, " -")
-		if s == before {
-			return s
-		}
-	}
-}
 
 // CleanTitle turns a catalog value into a name-safe component: the forbidden
 // path characters and control characters become spaces, runs of spaces
 // collapse, and leading/trailing dots and spaces go. It never fails; a value
-// that cleans to nothing renders as an empty token.
+// that cleans to nothing renders as an empty title.
 func CleanTitle(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
@@ -534,88 +546,23 @@ func isReservedName(name string) bool {
 }
 
 // cleanStem applies the terminal rules to a rendered stem.
-func cleanStem(rendered string) (string, error) {
-	stem := CleanTitle(rendered)
+func cleanStem(stem string) (string, error) {
 	if stem == "" {
-		return "", errors.New("the pattern renders an empty name")
+		return "", errors.New("rendered stem is empty")
 	}
 	if stem == "." || stem == ".." {
-		return "", fmt.Errorf("the pattern renders %q, which is not a file name", stem)
+		return "", fmt.Errorf("rendered stem %q is not a file name", stem)
 	}
 	if isReservedName(stem) {
-		return "", fmt.Errorf("the pattern renders %q, a name Windows reserves", stem)
+		return "", fmt.Errorf("rendered stem %q is a name Windows reserves", stem)
 	}
 	if len(stem) > MaxStemBytes {
-		return "", fmt.Errorf("the rendered name is %d bytes; the limit is %d", len(stem), MaxStemBytes)
+		return "", fmt.Errorf("rendered stem is %d bytes; the limit is %d", len(stem), MaxStemBytes)
 	}
 	if strings.EqualFold(filepath.Ext(stem), VaultSuffix) {
-		return "", fmt.Errorf("the pattern must not end in %s: the vault appends .<language>%s", VaultSuffix, VaultSuffix)
+		return "", fmt.Errorf("rendered stem must not end in %s: the vault appends .<language>%s", VaultSuffix, VaultSuffix)
 	}
 	return stem, nil
-}
-
-// sampleTrack is the fixed example a preview and [Validate] render with. It
-// carries every token's value so a pattern that only uses, say, {Episode Title}
-// is still proven to produce something.
-func sampleTrack() Track {
-	return Track{
-		Title:        "The Office",
-		EpisodeTitle: "Office Olympics",
-		Variant:      "lektor",
-		Codec:        "eac3",
-		Channels:     "2.0",
-		LangISO2:     "pl",
-		Year:         2005,
-		Season:       2,
-		Episode:      3,
-		TMDBID:       129,
-		TVDBID:       81189,
-		IMDBID:       "tt0245429",
-	}
-}
-
-// Sample renders the pattern with the documented example values, for the
-// settings preview line. An unusable pattern renders as "".
-func (t Template) Sample() string {
-	stem, err := t.Render(sampleTrack())
-	if err != nil {
-		return ""
-	}
-	return stem
-}
-
-// Validate is the settings-time gate: the pattern parses, is not blank, and
-// renders a legal stem for the sample track (which probes the reserved-name,
-// .mka-suffix and length rules for the literal parts).
-//
-// The pattern must be a file name, not a path: a separator anywhere is refused,
-// and a template that is only "." or ".." is refused too. Absolute POSIX, UNC
-// and drive shapes all contain a separator, so they are covered by the same
-// rule. The check is on the template text, before any token substitution: a
-// separator inside a *value* is cleaned by [CleanTitle] at render time and is
-// not a reason to refuse the pattern. Legacy stored templates are not
-// re-validated on read.
-//
-// It does not prove every *value* is legal — a 300-byte media title is a
-// per-file error at preview time, not a reason to refuse the pattern.
-func Validate(raw string) error {
-	if strings.TrimSpace(raw) == "" {
-		return errors.New("the pattern must not be empty")
-	}
-	if strings.ContainsAny(raw, `/\`) {
-		return errors.New(`the pattern must be a file name, not a path: "/" and "\" are folder separators`)
-	}
-	if trimmed := strings.TrimSpace(raw); trimmed == "." || trimmed == ".." {
-		return errors.New(`the pattern must be a file name, not a path: "." and ".." are not file names`)
-	}
-	tmpl, err := Parse(raw)
-	if err != nil {
-		return err
-	}
-	if _, err := tmpl.Render(sampleTrack()); err != nil {
-		return err
-	}
-	return nil
 }
 
 // ReleaseIDs are the arr id tokens a release filename carries. A zero number or
@@ -746,8 +693,8 @@ func imdbID(value string) (string, bool) {
 // against vault.Writer's own append so the two cannot drift.
 //
 // The caller supplies the folder (from the arr library, e.g. "movies/Shrek
-// (2001)"; empty means the vault root), the stem from [Template.Render] and the
-// track's ISO 639-1 code (NOT NULL in audio_tracks).
+// (2001)"; empty means the vault root), the stem from [Render] and the track's
+// ISO 639-1 code (NOT NULL in audio_tracks).
 func VaultPath(mediaFolder string, tr Track, stem string) string {
 	return filepath.Join(mediaFolder, stem+"."+tr.LangISO2+VaultSuffix)
 }
@@ -762,6 +709,7 @@ func VaultPath(mediaFolder string, tr Track, stem string) string {
 // cannot smuggle a path out of .trash, and the cleaned name still obeys the
 // shared-vault rules (Windows device names, length). It does not touch the
 // filesystem: the caller creates .trash 0700 and links the file in.
+//
 // maxTrashBaseBytes is the longest archived filename the trash accepts: a
 // MaxStemBytes stem, the dot, a two-letter language and VaultSuffix, with a
 // little room for a rare three-letter ISO 639-2 code.

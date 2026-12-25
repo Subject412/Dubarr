@@ -7,179 +7,454 @@ import (
 	"time"
 )
 
-// the three shipped patterns, written out here so a change to settings cannot
-// silently redefine the grammar these tests pin.
-const (
-	defaultMovieTemplate   = "{Title} ({Year}) [{Variant} {Codec} {Channels}]"
-	defaultEpisodeTemplate = "{Title} - S{Season:00}E{Episode:00} - {Episode Title} [{Variant} {Codec} {Channels}]"
-)
-
-func mustParse(t *testing.T, raw string) Template {
+func mustRender(t *testing.T, mediaType string, tr Track) string {
 	t.Helper()
-	tmpl, err := Parse(raw)
+	stem, err := Render(mediaType, tr)
 	if err != nil {
-		t.Fatalf("Parse(%q): %v", raw, err)
+		t.Fatalf("Render(%q, %+v): %v", mediaType, tr, err)
 	}
-	return tmpl
+	return stem
 }
 
-func TestRenderMovieDefault(t *testing.T) {
+func mustParseCanonical(t *testing.T, name string) Parsed {
+	t.Helper()
+	p, err := Parse(name)
+	if err != nil {
+		t.Fatalf("Parse(%q): %v", name, err)
+	}
+	return p
+}
+
+func TestRenderMovieCanonical(t *testing.T) {
+	tests := []struct {
+		name string
+		tr   Track
+		want string
+	}{
+		{
+			name: "full movie",
+			tr: Track{
+				Title:    "Spirited Away",
+				Year:     2001,
+				TMDBID:   129,
+				IMDBID:   "tt0245429",
+				Variant:  "dubbing",
+				Role:     "archival",
+				LangISO2: "pl",
+			},
+			want: "Spirited Away (2001) [tmdb-129] [imdb-tt0245429] [Dubbing] [Archival]",
+		},
+		{
+			name: "movie without imdb",
+			tr: Track{
+				Title:    "Spirited Away",
+				Year:     2001,
+				TMDBID:   129,
+				Variant:  "dubbing",
+				Role:     "reference",
+				LangISO2: "pl",
+			},
+			want: "Spirited Away (2001) [tmdb-129] [Dubbing] [Reference]",
+		},
+		{
+			name: "year omitted when zero",
+			tr: Track{
+				Title:    "Spirited Away",
+				TMDBID:   129,
+				Variant:  "standard",
+				Role:     "archival",
+				LangISO2: "pl",
+			},
+			want: "Spirited Away [tmdb-129] [Standard] [Archival]",
+		},
+		{
+			name: "negative year omitted",
+			tr: Track{
+				Title:    "Spirited Away",
+				Year:     -5,
+				TMDBID:   129,
+				Variant:  "lektor",
+				Role:     "archival",
+				LangISO2: "de",
+			},
+			want: "Spirited Away [tmdb-129] [Lektor] [Archival]",
+		},
+		{
+			name: "title cleaned and variant normalized",
+			tr: Track{
+				Title:    "A/B: C?",
+				Year:     2001,
+				TMDBID:   7,
+				Variant:  " Standard ",
+				Role:     " Archival ",
+				LangISO2: "en",
+			},
+			want: "A B C (2001) [tmdb-7] [Standard] [Archival]",
+		},
+		{
+			name: "invalid imdb omitted",
+			tr: Track{
+				Title:    "Spirited Away",
+				Year:     2001,
+				TMDBID:   129,
+				IMDBID:   "tt123",
+				Variant:  "dubbing",
+				Role:     "archival",
+				LangISO2: "pl",
+			},
+			want: "Spirited Away (2001) [tmdb-129] [Dubbing] [Archival]",
+		},
+		{
+			name: "uppercase imdb omitted",
+			tr: Track{
+				Title:    "Spirited Away",
+				Year:     2001,
+				TMDBID:   129,
+				IMDBID:   "TT0245429",
+				Variant:  "dubbing",
+				Role:     "archival",
+				LangISO2: "pl",
+			},
+			want: "Spirited Away (2001) [tmdb-129] [Dubbing] [Archival]",
+		},
+		{
+			name: "eight digit imdb accepted",
+			tr: Track{
+				Title:    "Spirited Away",
+				Year:     2001,
+				TMDBID:   129,
+				IMDBID:   "tt12345678",
+				Variant:  "commentary",
+				Role:     "reference",
+				LangISO2: "pl",
+			},
+			want: "Spirited Away (2001) [tmdb-129] [imdb-tt12345678] [Commentary] [Reference]",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := mustRender(t, "movie", tc.tr); got != tc.want {
+				t.Fatalf("stem = %q, want %q", got, tc.want)
+			}
+		})
+	}
+
 	tr := Track{
 		Title:    "Spirited Away",
 		Year:     2001,
+		TMDBID:   129,
+		IMDBID:   "tt0245429",
 		Variant:  "dubbing",
-		Codec:    "eac3",
-		Channels: "5.1",
+		Role:     "archival",
 		LangISO2: "pl",
 	}
-	stem, err := mustParse(t, defaultMovieTemplate).Render(tr)
-	if err != nil {
-		t.Fatalf("Render: %v", err)
-	}
-	if want := "Spirited Away (2001) [Dubbing EAC3 5.1]"; stem != want {
-		t.Fatalf("stem = %q, want %q", stem, want)
-	}
-	path := VaultPath("/vault/Spirited Away (2001)", tr, stem)
-	if want := "/vault/Spirited Away (2001)/Spirited Away (2001) [Dubbing EAC3 5.1].pl.mka"; path != want {
-		t.Fatalf("path = %q, want %q", path, want)
+	stem := mustRender(t, "movie", tr)
+	wantPath := "/vault/Spirited Away (2001)/Spirited Away (2001) [tmdb-129] [imdb-tt0245429] [Dubbing] [Archival].pl.mka"
+	if got := VaultPath("/vault/Spirited Away (2001)", tr, stem); got != wantPath {
+		t.Fatalf("VaultPath = %q, want %q", got, wantPath)
 	}
 }
 
-func TestRenderEpisodeDefault(t *testing.T) {
-	tr := Track{
-		Title:        "The Office",
-		Year:         2005,
-		Season:       2,
-		Episode:      3,
-		EpisodeTitle: "Office Olympics",
-		Variant:      "lektor",
-		Codec:        "eac3",
-		Channels:     "2.0",
-		LangISO2:     "pl",
+func TestRenderEpisodeCanonical(t *testing.T) {
+	tests := []struct {
+		name string
+		tr   Track
+		want string
+	}{
+		{
+			name: "full episode",
+			tr: Track{
+				Title:    "The Office",
+				Season:   2,
+				Episode:  3,
+				TVDBID:   81189,
+				IMDBID:   "tt0386676",
+				Variant:  "lektor",
+				Role:     "archival",
+				LangISO2: "pl",
+			},
+			want: "The Office - S02E03 [tvdb-81189] [imdb-tt0386676] [Lektor] [Archival]",
+		},
+		{
+			name: "episode without imdb ignores year",
+			tr: Track{
+				Title:    "The Office",
+				Year:     2005,
+				Season:   2,
+				Episode:  3,
+				TVDBID:   81189,
+				Variant:  "standard",
+				Role:     "reference",
+				LangISO2: "pl",
+			},
+			want: "The Office - S02E03 [tvdb-81189] [Standard] [Reference]",
+		},
+		{
+			name: "hundred-scale season and episode",
+			tr: Track{
+				Title:    "Show",
+				Season:   100,
+				Episode:  100,
+				TVDBID:   1,
+				Variant:  "dubbing",
+				Role:     "archival",
+				LangISO2: "en",
+			},
+			want: "Show - S100E100 [tvdb-1] [Dubbing] [Archival]",
+		},
+		{
+			name: "specials season zero",
+			tr: Track{
+				Title:    "Show",
+				Season:   0,
+				Episode:  1,
+				TVDBID:   1,
+				Variant:  "dubbing",
+				Role:     "archival",
+				LangISO2: "en",
+			},
+			want: "Show - S00E01 [tvdb-1] [Dubbing] [Archival]",
+		},
 	}
-	stem, err := mustParse(t, defaultEpisodeTemplate).Render(tr)
-	if err != nil {
-		t.Fatalf("Render: %v", err)
-	}
-	if want := "The Office - S02E03 - Office Olympics [Lektor EAC3 2.0]"; stem != want {
-		t.Fatalf("stem = %q, want %q", stem, want)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := mustRender(t, "series", tc.tr); got != tc.want {
+				t.Fatalf("stem = %q, want %q", got, tc.want)
+			}
+		})
 	}
 
-	path := VaultPath("/vault/The Office (2005)/Season 02", tr, stem)
-	want := "/vault/The Office (2005)/Season 02/The Office - S02E03 - Office Olympics [Lektor EAC3 2.0].pl.mka"
-	if path != want {
-		t.Fatalf("path = %q, want %q", path, want)
-	}
-}
-
-func TestRenderRemovesEmptyOptionalGroups(t *testing.T) {
-	tr := Track{Title: "Spirited Away", LangISO2: "pl"}
-	stem, err := mustParse(t, defaultMovieTemplate).Render(tr)
-	if err != nil {
-		t.Fatalf("Render: %v", err)
-	}
-	if stem != "Spirited Away" {
-		t.Fatalf("stem = %q, want %q", stem, "Spirited Away")
-	}
-	for _, bad := range []string{"[]", "()", "  ", " -"} {
-		if strings.Contains(stem, bad) {
-			t.Fatalf("stem %q still contains %q", stem, bad)
-		}
-	}
-
-	// A partially populated group keeps its content and its spacing.
-	tr = Track{Title: "Spirited Away", Year: 2001, Channels: "5.1", LangISO2: "pl"}
-	stem, err = mustParse(t, defaultMovieTemplate).Render(tr)
-	if err != nil {
-		t.Fatalf("Render: %v", err)
-	}
-	if want := "Spirited Away (2001) [5.1]"; stem != want {
-		t.Fatalf("stem = %q, want %q", stem, want)
-	}
-}
-
-func TestRenderUnmatchedEpisodeTitleLeavesCleanName(t *testing.T) {
 	tr := Track{
 		Title:    "The Office",
 		Season:   2,
 		Episode:  3,
+		TVDBID:   81189,
+		IMDBID:   "tt0386676",
 		Variant:  "lektor",
-		Codec:    "eac3",
-		Channels: "2.0",
+		Role:     "archival",
 		LangISO2: "pl",
 	}
-	stem, err := mustParse(t, defaultEpisodeTemplate).Render(tr)
-	if err != nil {
-		t.Fatalf("Render: %v", err)
-	}
-	if want := "The Office - S02E03 [Lektor EAC3 2.0]"; stem != want {
-		t.Fatalf("stem = %q, want %q", stem, want)
+	stem := mustRender(t, "series", tr)
+	wantPath := "/vault/The Office (2005)/Season 02/The Office - S02E03 [tvdb-81189] [imdb-tt0386676] [Lektor] [Archival].pl.mka"
+	if got := VaultPath("/vault/The Office (2005)/Season 02", tr, stem); got != wantPath {
+		t.Fatalf("VaultPath = %q, want %q", got, wantPath)
 	}
 }
 
-func TestRenderRejectsLanguageToken(t *testing.T) {
-	tmpl, err := Parse("{Title}.{Language}")
-	if err == nil {
-		_, err = tmpl.Render(Track{Title: "x"})
+func TestRenderRefusesInvalidInput(t *testing.T) {
+	baseMovie := Track{
+		Title: "Spirited Away", Year: 2001, TMDBID: 129,
+		Variant: "dubbing", Role: "archival", LangISO2: "pl",
 	}
-	if err == nil {
-		t.Fatal("a {Language} pattern was accepted")
+	baseEpisode := Track{
+		Title: "The Office", Season: 2, Episode: 3, TVDBID: 81189,
+		Variant: "dubbing", Role: "archival", LangISO2: "pl",
 	}
-	want := "`{Language}` is not available: vault files always end in `.<language>.mka`."
-	if err.Error() != want {
-		t.Fatalf("error = %q, want %q", err.Error(), want)
+	tests := []struct {
+		name      string
+		mediaType string
+		tr        Track
+		wantErr   string
+	}{
+		{name: "unknown media type", mediaType: "episode", tr: baseMovie, wantErr: "media type"},
+		{name: "empty media type", mediaType: "", tr: baseMovie, wantErr: "media type"},
+		{name: "movie missing tmdb", mediaType: "movie", tr: mutate(baseMovie, func(tr *Track) { tr.TMDBID = 0 }), wantErr: "tmdb"},
+		{name: "movie missing tmdb names movie", mediaType: "movie", tr: mutate(baseMovie, func(tr *Track) { tr.TMDBID = -1 }), wantErr: "movie"},
+		{name: "series missing tvdb", mediaType: "series", tr: mutate(baseEpisode, func(tr *Track) { tr.TVDBID = 0 }), wantErr: "tvdb"},
+		{name: "series missing tvdb names series", mediaType: "series", tr: mutate(baseEpisode, func(tr *Track) { tr.TVDBID = -1 }), wantErr: "series"},
+		{name: "series episode zero", mediaType: "series", tr: mutate(baseEpisode, func(tr *Track) { tr.Episode = 0 }), wantErr: "episode"},
+		{name: "series negative season", mediaType: "series", tr: mutate(baseEpisode, func(tr *Track) { tr.Season = -1 }), wantErr: "season"},
+		{name: "empty title", mediaType: "movie", tr: mutate(baseMovie, func(tr *Track) { tr.Title = "   " }), wantErr: "title"},
+		{name: "uncleanable title", mediaType: "movie", tr: mutate(baseMovie, func(tr *Track) { tr.Title = "///..." }), wantErr: "title"},
+		{name: "unknown variant", mediaType: "movie", tr: mutate(baseMovie, func(tr *Track) { tr.Variant = "surround" }), wantErr: "variant"},
+		{name: "empty variant", mediaType: "movie", tr: mutate(baseMovie, func(tr *Track) { tr.Variant = "" }), wantErr: "variant"},
+		{name: "unknown role", mediaType: "movie", tr: mutate(baseMovie, func(tr *Track) { tr.Role = "archived" }), wantErr: "role"},
+		{name: "empty role", mediaType: "movie", tr: mutate(baseMovie, func(tr *Track) { tr.Role = "" }), wantErr: "role"},
+		{name: "empty language", mediaType: "movie", tr: mutate(baseMovie, func(tr *Track) { tr.LangISO2 = "" }), wantErr: "language"},
+		{name: "one-letter language", mediaType: "movie", tr: mutate(baseMovie, func(tr *Track) { tr.LangISO2 = "p" }), wantErr: "language"},
+		{name: "three-letter language", mediaType: "movie", tr: mutate(baseMovie, func(tr *Track) { tr.LangISO2 = "pol" }), wantErr: "language"},
+		{name: "uppercase language", mediaType: "movie", tr: mutate(baseMovie, func(tr *Track) { tr.LangISO2 = "PL" }), wantErr: "language"},
+		{name: "digit language", mediaType: "movie", tr: mutate(baseMovie, func(tr *Track) { tr.LangISO2 = "p1" }), wantErr: "language"},
+		{name: "padded language", mediaType: "movie", tr: mutate(baseMovie, func(tr *Track) { tr.LangISO2 = " pl" }), wantErr: "language"},
+		{name: "year over four digits", mediaType: "movie", tr: mutate(baseMovie, func(tr *Track) { tr.Year = 10000 }), wantErr: "year"},
+		{name: "over-long stem", mediaType: "movie", tr: mutate(baseMovie, func(tr *Track) { tr.Title = strings.Repeat("b", MaxStemBytes) }), wantErr: "200"},
 	}
-
-	for _, raw := range []string{"{Lang}", "{ISO2}", "{Ext}", "{Extension}", "{Original Title}"} {
-		if _, err := Parse(raw); err == nil || !strings.Contains(err.Error(), "is not available") {
-			t.Fatalf("Parse(%q) = %v, want an 'is not available' error", raw, err)
-		}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Render(tc.mediaType, tc.tr)
+			if err == nil {
+				t.Fatalf("Render(%q, %+v) = nil error, want %q", tc.mediaType, tc.tr, tc.wantErr)
+			}
+			if !strings.Contains(strings.ToLower(err.Error()), tc.wantErr) {
+				t.Fatalf("Render error = %q, want it to contain %q", err, tc.wantErr)
+			}
+		})
 	}
 }
 
-func TestRenderRejectsUnknownTokenAndBadModifier(t *testing.T) {
-	if _, err := Parse("{Title} {Resolution}"); err == nil {
-		t.Fatal("an unknown token was accepted")
-	} else if !strings.Contains(err.Error(), "{Resolution}") || !strings.Contains(err.Error(), "{Title}") {
-		t.Fatalf("error = %v, want it to name the bad token and list the token set", err)
+func mutate(tr Track, fn func(*Track)) Track {
+	fn(&tr)
+	return tr
+}
+
+func TestParseCanonicalRoundTrip(t *testing.T) {
+	tests := []struct {
+		name string
+		file string
+		want Parsed
+	}{
+		{
+			name: "full movie",
+			file: "Spirited Away (2001) [tmdb-129] [imdb-tt0245429] [Dubbing] [Archival].pl.mka",
+			want: Parsed{
+				MediaType: "movie", Title: "Spirited Away", Year: 2001, TMDBID: 129,
+				IMDBID: "tt0245429", Variant: "dubbing", Role: "archival", LangISO2: "pl",
+			},
+		},
+		{
+			name: "movie without imdb",
+			file: "Spirited Away (2001) [tmdb-129] [Dubbing] [Reference].pl.mka",
+			want: Parsed{
+				MediaType: "movie", Title: "Spirited Away", Year: 2001, TMDBID: 129,
+				Variant: "dubbing", Role: "reference", LangISO2: "pl",
+			},
+		},
+		{
+			name: "movie without year",
+			file: "Spirited Away [tmdb-129] [Standard] [Archival].pl.mka",
+			want: Parsed{
+				MediaType: "movie", Title: "Spirited Away", TMDBID: 129,
+				Variant: "standard", Role: "archival", LangISO2: "pl",
+			},
+		},
+		{
+			name: "full episode",
+			file: "The Office - S02E03 [tvdb-81189] [imdb-tt0386676] [Lektor] [Archival].pl.mka",
+			want: Parsed{
+				MediaType: "series", Title: "The Office", Season: 2, Episode: 3, TVDBID: 81189,
+				IMDBID: "tt0386676", Variant: "lektor", Role: "archival", LangISO2: "pl",
+			},
+		},
+		{
+			name: "episode without imdb",
+			file: "The Office - S02E03 [tvdb-81189] [Original] [Reference].en.mka",
+			want: Parsed{
+				MediaType: "series", Title: "The Office", Season: 2, Episode: 3, TVDBID: 81189,
+				Variant: "original", Role: "reference", LangISO2: "en",
+			},
+		},
+		{
+			name: "hundred scale",
+			file: "Show - S100E100 [tvdb-1] [Commentary] [Archival].pl.mka",
+			want: Parsed{
+				MediaType: "series", Title: "Show", Season: 100, Episode: 100, TVDBID: 1,
+				Variant: "commentary", Role: "archival", LangISO2: "pl",
+			},
+		},
+		{
+			name: "specials",
+			file: "Show - S00E01 [tvdb-1] [Standard] [Archival].pl.mka",
+			want: Parsed{
+				MediaType: "series", Title: "Show", Season: 0, Episode: 1, TVDBID: 1,
+				Variant: "standard", Role: "archival", LangISO2: "pl",
+			},
+		},
+		{
+			name: "title with brackets and dash",
+			file: "[REC] - Extended (2007) [tmdb-8329] [Dubbing] [Archival].pl.mka",
+			want: Parsed{
+				MediaType: "movie", Title: "[REC] - Extended", Year: 2007, TMDBID: 8329,
+				Variant: "dubbing", Role: "archival", LangISO2: "pl",
+			},
+		},
 	}
-	if _, err := Parse("{Title:00}"); err == nil {
-		t.Fatal("a modifier on {Title} was accepted")
-	}
-	if _, err := Parse("{Codec:dashed}"); err == nil {
-		t.Fatal("a modifier on {Codec} was accepted")
-	}
-	for _, bad := range []string{"{Season:0x}", "{Episode:-1}", "{Season: 00}"} {
-		if _, err := Parse(bad); err == nil || !strings.Contains(err.Error(), "zero padding") {
-			t.Fatalf("Parse(%q) = %v, want a zero-padding error", bad, err)
-		}
-	}
-	if _, err := Parse("{Title"); err == nil {
-		t.Fatal("an unclosed token was accepted")
-	}
-	if _, err := Parse("Title}"); err == nil {
-		t.Fatal("an unmatched '}' was accepted")
-	}
-	if _, err := Parse("{}"); err == nil {
-		t.Fatal("an empty token was accepted")
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := mustParseCanonical(t, tc.file)
+			if got != tc.want {
+				t.Fatalf("Parse(%q) = %+v, want %+v", tc.file, got, tc.want)
+			}
+		})
 	}
 }
 
-func TestSeasonEpisodePadding(t *testing.T) {
-	tr := Track{Title: "Show", Season: 2, Episode: 12, LangISO2: "pl"}
-	stem, err := mustParse(t, "S{Season:00}E{Episode:00}").Render(tr)
-	if err != nil {
-		t.Fatalf("Render: %v", err)
+func TestParseRejectsNonCanonicalNames(t *testing.T) {
+	validMovie := "Spirited Away (2001) [tmdb-129] [imdb-tt0245429] [Dubbing] [Archival].pl.mka"
+	validEpisode := "The Office - S02E03 [tvdb-81189] [imdb-tt0386676] [Lektor] [Archival].pl.mka"
+	if _, err := Parse(validMovie); err != nil {
+		t.Fatalf("control movie did not parse: %v", err)
 	}
-	if stem != "S02E12" {
-		t.Fatalf("stem = %q, want %q", stem, "S02E12")
+	if _, err := Parse(validEpisode); err != nil {
+		t.Fatalf("control episode did not parse: %v", err)
 	}
-	stem, err = mustParse(t, "S{Season:000}E{Episode}").Render(tr)
-	if err != nil {
-		t.Fatalf("Render: %v", err)
+
+	tests := []struct {
+		name    string
+		file    string
+		wantErr string
+	}{
+		{name: "empty", file: "", wantErr: "empty"},
+		{name: "path separator", file: "folder/" + validMovie, wantErr: "basename"},
+		{name: "missing mka", file: "Spirited Away (2001) [tmdb-129] [Dubbing] [Archival].pl", wantErr: ".mka"},
+		{name: "missing language", file: "Spirited Away (2001) [tmdb-129] [Dubbing] [Archival].mka", wantErr: "language"},
+		{name: "uppercase language", file: "Spirited Away (2001) [tmdb-129] [Dubbing] [Archival].PL.mka", wantErr: "language"},
+		{name: "one letter language", file: "Spirited Away (2001) [tmdb-129] [Dubbing] [Archival].p.mka", wantErr: "language"},
+		{name: "three letter language", file: "Spirited Away (2001) [tmdb-129] [Dubbing] [Archival].pol.mka", wantErr: "language"},
+		{name: "old movie template", file: "Spirited Away (2001) [Dubbing EAC3 5.1].pl.mka", wantErr: "role"},
+		{name: "old episode template", file: "The Office - S02E03 - Office Olympics [Lektor EAC3 2.0].pl.mka", wantErr: "role"},
+		{name: "missing variant group", file: "Spirited Away (2001) [tmdb-129] [Archival].pl.mka", wantErr: "variant"},
+		{name: "missing role group", file: "Spirited Away (2001) [tmdb-129] [Dubbing].pl.mka", wantErr: "role"},
+		{name: "wrong group order", file: "Spirited Away (2001) [Dubbing] [tmdb-129] [Archival].pl.mka", wantErr: "variant"},
+		{name: "swapped variant and role", file: "Spirited Away (2001) [tmdb-129] [Archival] [Dubbing].pl.mka", wantErr: "role"},
+		{name: "lowercased variant", file: "Spirited Away (2001) [tmdb-129] [dubbing] [Archival].pl.mka", wantErr: "variant"},
+		{name: "lowercased role", file: "Spirited Away (2001) [tmdb-129] [Dubbing] [archival].pl.mka", wantErr: "role"},
+		{name: "uppercased variant", file: "Spirited Away (2001) [tmdb-129] [DUBBING] [Archival].pl.mka", wantErr: "variant"},
+		{name: "uppercased role", file: "Spirited Away (2001) [tmdb-129] [Dubbing] [ARCHIVAL].pl.mka", wantErr: "role"},
+		{name: "uppercased imdb prefix", file: "Spirited Away (2001) [tmdb-129] [IMDB-tt0245429] [Dubbing] [Archival].pl.mka", wantErr: "imdb"},
+		{name: "uppercased tmdb prefix", file: "Spirited Away (2001) [TMDB-129] [Dubbing] [Archival].pl.mka", wantErr: "tmdb"},
+		{name: "extra bracket after role", file: "Spirited Away (2001) [tmdb-129] [Dubbing] [Archival] [Extra].pl.mka", wantErr: "role"},
+		{name: "extra bracket between variant and role", file: "Spirited Away (2001) [tmdb-129] [Dubbing] [Extra] [Archival].pl.mka", wantErr: "variant"},
+		{name: "hidden duplicate tmdb in title", file: "Spirited Away (2001) [tmdb-129] [tmdb-130] [Dubbing] [Archival].pl.mka", wantErr: "title"},
+		{name: "hidden tvdb in movie", file: "Spirited Away (2001) [tvdb-129] [tmdb-1] [Dubbing] [Archival].pl.mka", wantErr: "title"},
+		{name: "duplicate imdb", file: "Spirited Away (2001) [tmdb-129] [imdb-tt0245429] [imdb-tt0245428] [Dubbing] [Archival].pl.mka", wantErr: "imdb"},
+		{name: "imdb before tmdb", file: "Spirited Away (2001) [imdb-tt0245429] [tmdb-129] [Dubbing] [Archival].pl.mka", wantErr: "title"},
+		{name: "one digit season", file: "The Office - S2E03 [tvdb-81189] [Lektor] [Archival].pl.mka", wantErr: "episode"},
+		{name: "one digit episode", file: "The Office - S02E3 [tvdb-81189] [Lektor] [Archival].pl.mka", wantErr: "episode"},
+		{name: "missing episode marker", file: "The Office [tvdb-81189] [Lektor] [Archival].pl.mka", wantErr: "episode"},
+		{name: "three digit year", file: "Spirited Away (201) [tmdb-129] [Dubbing] [Archival].pl.mka", wantErr: "year"},
+		{name: "five digit year", file: "Spirited Away (20001) [tmdb-129] [Dubbing] [Archival].pl.mka", wantErr: "year"},
+		{name: "imdb too short", file: "Spirited Away (2001) [tmdb-129] [imdb-tt123] [Dubbing] [Archival].pl.mka", wantErr: "imdb"},
+		{name: "imdb too long", file: "Spirited Away (2001) [tmdb-129] [imdb-tt123456789] [Dubbing] [Archival].pl.mka", wantErr: "imdb"},
+		{name: "imdb missing tt", file: "Spirited Away (2001) [tmdb-129] [imdb-1234567] [Dubbing] [Archival].pl.mka", wantErr: "imdb"},
+		{name: "movie with episode marker", file: "Spirited Away - S01E01 [tmdb-129] [Dubbing] [Archival].pl.mka", wantErr: "episode"},
+		{name: "episode with year", file: "The Office (2005) - S02E03 [tvdb-81189] [Lektor] [Archival].pl.mka", wantErr: "year"},
+		{name: "episode with tmdb primary", file: "The Office - S02E03 [tmdb-129] [Lektor] [Archival].pl.mka", wantErr: "movie"},
+		{name: "episode with tvdb but no episode", file: "The Office - [tvdb-81189] [Lektor] [Archival].pl.mka", wantErr: "episode"},
+		{name: "episode extra marker in title", file: "The Office - S01E01 - S02E03 [tvdb-81189] [Lektor] [Archival].pl.mka", wantErr: "title"},
+		{name: "movie missing primary id", file: "Spirited Away (2001) [Dubbing] [Archival].pl.mka", wantErr: "primary id"},
+		{name: "malformed tmdb id", file: "Spirited Away (2001) [tmdb-abc] [Dubbing] [Archival].pl.mka", wantErr: "tmdb"},
+		{name: "zero tmdb id", file: "Spirited Away (2001) [tmdb-0] [Dubbing] [Archival].pl.mka", wantErr: "tmdb"},
+		{name: "leading zero tmdb id", file: "Spirited Away (2001) [tmdb-0129] [Dubbing] [Archival].pl.mka", wantErr: "tmdb"},
+		{name: "leading zero padding round trip", file: "The Office - S002E003 [tvdb-81189] [Lektor] [Archival].pl.mka", wantErr: "canonical"},
+		{name: "leading/trailing space in title", file: " Spirited Away (2001) [tmdb-129] [Dubbing] [Archival].pl.mka", wantErr: "clean"},
+		{name: "double space in title", file: "Spirited  Away (2001) [tmdb-129] [Dubbing] [Archival].pl.mka", wantErr: "clean"},
+		{name: "forbidden character in title", file: "A:B (2001) [tmdb-129] [Dubbing] [Archival].pl.mka", wantErr: "clean"},
+		{name: "trailing dot in title", file: "Spirited Away. (2001) [tmdb-129] [Dubbing] [Archival].pl.mka", wantErr: "clean"},
+		{name: "trailing separator on movie", file: "Spirited Away - [tmdb-129] [Dubbing] [Archival].pl.mka", wantErr: "separator"},
+		{name: "trailing separator on episode", file: "The Office - - S02E03 [tvdb-81189] [Lektor] [Archival].pl.mka", wantErr: "separator"},
+		{name: "no space before bracket", file: "Spirited Away (2001)[tmdb-129] [Dubbing] [Archival].pl.mka", wantErr: "missing"},
+		{name: "joined brackets", file: "Spirited Away (2001) [tmdb-129] [Dubbing][Archival].pl.mka", wantErr: "role"},
 	}
-	if stem != "S002E12" {
-		t.Fatalf("stem = %q, want %q", stem, "S002E12")
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Parse(tc.file)
+			if err == nil {
+				t.Fatalf("Parse(%q) = nil error, want %q", tc.file, tc.wantErr)
+			}
+			if !strings.Contains(strings.ToLower(err.Error()), tc.wantErr) {
+				t.Fatalf("Parse(%q) error = %q, want it to contain %q", tc.file, err, tc.wantErr)
+			}
+		})
 	}
 }
 
@@ -216,133 +491,14 @@ func TestCleanFileNameRejectsReservedAndDotNames(t *testing.T) {
 	}
 }
 
-func TestRenderRejectsDoubleMkaSuffix(t *testing.T) {
-	if _, err := Parse("{Title}.mka"); err == nil {
-		t.Fatal("a pattern ending in .mka was accepted")
-	} else if !strings.Contains(err.Error(), ".mka") {
-		t.Fatalf("error = %v, want it to name .mka", err)
-	}
-	// The suffix is refused in any case: the writer appends a lowercase one.
-	if _, err := Parse("{Title}.MKA"); err == nil {
-		t.Fatal("a pattern ending in .MKA was accepted")
-	}
-}
-
-func TestRenderRejectsOverlongStem(t *testing.T) {
-	raw := strings.Repeat("a", MaxStemBytes+1)
-	if _, err := Parse(raw); err == nil {
-		t.Fatal("a 201-byte pattern was accepted")
-	} else if !strings.Contains(err.Error(), "200") {
-		t.Fatalf("error = %v, want it to name the 200-byte limit", err)
-	}
-	// A template that only gets too long once a value is substituted is a
-	// per-file error, not a pattern error.
-	if err := Validate("{Title}"); err != nil {
-		t.Fatalf("Validate({Title}) = %v, want nil", err)
-	}
-	if _, err := mustParse(t, "{Title}").Render(Track{Title: strings.Repeat("b", 300)}); err == nil {
-		t.Fatal("a 300-byte title rendered a legal stem")
-	}
-}
-
-func TestRenderRejectsEmptyStemAndReservedName(t *testing.T) {
-	if _, err := mustParse(t, "{Year}").Render(Track{Title: "x"}); err == nil {
-		t.Fatal("a pattern rendering an empty name was accepted")
-	}
-	if _, err := mustParse(t, "{Title}").Render(Track{Title: "CON"}); err == nil {
-		t.Fatal("a reserved name was accepted")
-	}
-}
-
-// TestIDTokensRender pins U07: {TmdbId}, {TvdbId} and {ImdbId} render the bare
-// id the mirror stores, never a prefixed label, and an unknown id renders
-// empty so its group is dropped exactly like an unknown {Year}.
-func TestIDTokensRender(t *testing.T) {
-	movie := Track{Title: "Spirited Away", Year: 2001, TMDBID: 129, IMDBID: "tt0245429", LangISO2: "pl"}
-	stem, err := mustParse(t, "{Title} ({Year}) [{TmdbId}][{TvdbId}][{ImdbId}]").Render(movie)
-	if err != nil {
-		t.Fatalf("Render: %v", err)
-	}
-	if want := "Spirited Away (2001) [129][tt0245429]"; stem != want {
-		t.Fatalf("stem = %q, want %q", stem, want)
-	}
-	for _, bad := range []string{"[]", "()", "  "} {
-		if strings.Contains(stem, bad) {
-			t.Fatalf("stem %q still contains %q", stem, bad)
+func TestCleanStemTerminalRules(t *testing.T) {
+	for _, bad := range []string{"", ".", "..", "CON", "con.pl", "foo.mka", "foo.MKA", strings.Repeat("a", MaxStemBytes+1)} {
+		if _, err := cleanStem(bad); err == nil {
+			t.Fatalf("cleanStem(%q) = nil error, want a refusal", bad)
 		}
 	}
-
-	// A series with TVDB but no TMDB: the missing token drops its group and
-	// leaves no empty bracket pair or doubled separator behind.
-	show := Track{Title: "The Office", TVDBID: 81189}
-	stem, err = mustParse(t, "{Title} [{TmdbId} {TvdbId}] [{ImdbId}]").Render(show)
-	if err != nil {
-		t.Fatalf("Render(show): %v", err)
-	}
-	if want := "The Office [81189]"; stem != want {
-		t.Fatalf("show stem = %q, want %q", stem, want)
-	}
-	for _, bad := range []string{"[]", "()", "  ", " -"} {
-		if strings.Contains(stem, bad) {
-			t.Fatalf("show stem %q still contains %q", stem, bad)
-		}
-	}
-
-	// The token never renders "0" for an unknown id, and a group that held only
-	// the unknown id disappears whole.
-	stem, err = mustParse(t, "{Title} ({TmdbId})").Render(Track{Title: "Spirited Away"})
-	if err != nil {
-		t.Fatalf("Render(no ids): %v", err)
-	}
-	if want := "Spirited Away"; stem != want {
-		t.Fatalf("stem without ids = %q, want %q", stem, want)
-	}
-}
-
-// TestIDTokenIsCaseInsensitiveButNotModifiered: the IDs join the closed set, so
-// they parse in any case and refuse a modifier like every non-numeric token.
-func TestIDTokenIsCaseInsensitiveButNotModifiered(t *testing.T) {
-	for _, raw := range []string{"{tmdbid}", "{TMDBID}", "{TmdbId}", "{tvdbid}", "{imdbid}", "{ImdbId}"} {
-		if _, err := Parse(raw); err != nil {
-			t.Fatalf("Parse(%q) = %v, want it accepted", raw, err)
-		}
-	}
-	if _, err := Parse("{TmdbId:00}"); err == nil {
-		t.Fatal("a modifier on {TmdbId} was accepted")
-	} else if !strings.Contains(err.Error(), "zero padding") {
-		t.Fatalf("error = %v, want the zero-padding refusal", err)
-	}
-}
-
-// TestIDTokensAreNotInRejectedTokens: {Imdb} is a different name and stays an
-// unknown token, and the refusal still quotes the whole (now eleven-entry) set.
-func TestIDTokensAreNotInRejectedTokens(t *testing.T) {
-	_, err := Parse("{Imdb}")
-	if err == nil {
-		t.Fatal("{Imdb} was accepted; the token is named ImdbId")
-	}
-	for _, want := range []string{"{Imdb}", "unknown token", "{TmdbId}", "{TvdbId}", "{ImdbId}"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("error = %v, want it to contain %q", err, want)
-		}
-	}
-}
-
-// TestTokenListIsTheDocumentedSet pins the order and the count: the settings
-// help, the frontend list and this string must name the same eleven tokens.
-func TestTokenListIsTheDocumentedSet(t *testing.T) {
-	want := "{Title}, {Year}, {Season:00}, {Episode:00}, {Episode Title}, {Variant}, {Codec}, {Channels}, {TmdbId}, {TvdbId}, {ImdbId}"
-	if TokenList != want {
-		t.Fatalf("TokenList = %q, want %q", TokenList, want)
-	}
-	names := strings.Split(TokenList, ", ")
-	if len(names) != 11 {
-		t.Fatalf("TokenList has %d entries, want 11: %q", len(names), TokenList)
-	}
-	for _, id := range []string{"{TmdbId}", "{TvdbId}", "{ImdbId}"} {
-		if strings.Count(TokenList, id) != 1 {
-			t.Fatalf("TokenList contains %s %d times, want once", id, strings.Count(TokenList, id))
-		}
+	if _, err := cleanStem("Spirited Away (2001) [tmdb-129] [Dubbing] [Archival]"); err != nil {
+		t.Fatalf("cleanStem(valid) = %v, want nil", err)
 	}
 }
 
@@ -354,154 +510,10 @@ func TestVaultPathAlwaysAppendsIso2Suffix(t *testing.T) {
 	if got, want := VaultPath("/vault/Show/Season 02", tr, "Stem"), "/vault/Show/Season 02/Stem.pl.mka"; got != want {
 		t.Fatalf("VaultPath = %q, want %q", got, want)
 	}
-	// Parity with vault.Writer, which keeps its own append this release:
-	// filepath.Join(vaultDir, baseName+"."+iso2+".mka").
 	iso2, base := "pl", "Spirited Away (2001)"
 	want := filepath.Join("/vault", base+"."+iso2+".mka")
 	if got := VaultPath("/vault", Track{LangISO2: iso2}, base); got != want {
-		t.Fatalf("VaultPath = %q, vault.Writer would write %q", got, want)
-	}
-}
-
-func TestSampleRendersForEveryPreset(t *testing.T) {
-	presets := []string{
-		defaultMovieTemplate,
-		defaultEpisodeTemplate,
-		"{Title} ({Year})",
-	}
-	for _, raw := range presets {
-		sample := mustParse(t, raw).Sample()
-		if sample == "" {
-			t.Fatalf("Sample(%q) is empty", raw)
-		}
-		// Braces are template syntax; square brackets are literal characters the
-		// default templates use around the variant group, so only an unsubstituted
-		// token would be residue.
-		if strings.ContainsAny(sample, "{}") {
-			t.Fatalf("Sample(%q) = %q, want no template residue", raw, sample)
-		}
-	}
-	movie := mustParse(t, defaultMovieTemplate).Sample()
-	if movie != "The Office (2005) [Lektor EAC3 2.0]" {
-		t.Fatalf("movie sample = %q", movie)
-	}
-	episode := mustParse(t, defaultEpisodeTemplate).Sample()
-	if episode != "The Office - S02E03 - Office Olympics [Lektor EAC3 2.0]" {
-		t.Fatalf("episode sample = %q", episode)
-	}
-}
-
-func TestValidateRejectsBlankAndAcceptsDefaults(t *testing.T) {
-	if err := Validate(""); err == nil {
-		t.Fatal("Validate(\"\") = nil, want an error")
-	}
-	if err := Validate("   {Season:00}   "); err != nil {
-		t.Fatalf("Validate(season folder) = %v", err)
-	}
-	for _, raw := range []string{
-		defaultMovieTemplate,
-		defaultEpisodeTemplate,
-		"{Title} ({Year})",
-		"{Title} - S{Season:00}E{Episode:00}",
-		// Literal punctuation that a whole-template dot rule must not refuse.
-		"{Title}...",
-		"Movie..Extended",
-		"{Title}..{Year}",
-	} {
-		if err := Validate(raw); err != nil {
-			t.Fatalf("Validate(%q) = %v, want nil", raw, err)
-		}
-	}
-
-	// The guard is on the template text: a separator in a token *value* is
-	// cleaned at render time and is not a reason to refuse the pattern.
-	stem, err := mustParse(t, "{Title}").Render(Track{Title: "A/B"})
-	if err != nil {
-		t.Fatalf("Render({Title}, \"A/B\") = %v, want it cleaned", err)
-	}
-	if stem != "A B" {
-		t.Fatalf("stem = %q, want %q", stem, "A B")
-	}
-}
-
-// TestValidateRejectsPathTemplates pins #534's narrowed rule: the template's own
-// text is a file name, not a path. A separator anywhere is refused (which also
-// covers absolute POSIX, UNC and drive shapes), and a template that is only "."
-// or ".." is refused before Parse can render an odd stem.
-func TestValidateRejectsPathTemplates(t *testing.T) {
-	cases := []struct{ name, raw string }{
-		{"posix separator", "{Title}/x"},
-		{"backslash separator", `{Title}\x`},
-		{"traversal", "{Title}/../../etc/x"},
-		{"upwards traversal", "../../../{Title}"},
-		{"absolute posix", "/absolute/{Title}"},
-		{"absolute unc", `\\server\share\{Title}`},
-		{"absolute drive", `C:\{Title}`},
-		{"file name with parent", "{Title}/.."},
-		{"slash only", "/"},
-		{"backslash only", `\`},
-		{"dot only", "."},
-		{"dot dot only", ".."},
-		{"padded dot only", "  .  "},
-		{"padded dot dot only", " .. "},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			err := Validate(tc.raw)
-			if err == nil {
-				t.Fatalf("Validate(%q) = nil, want a path refusal", tc.raw)
-			}
-			if !strings.Contains(err.Error(), "file name, not a path") {
-				t.Fatalf("Validate(%q) = %v, want the file-name-not-a-path message", tc.raw, err)
-			}
-		})
-	}
-
-	// An episode-style pattern is refused for the same shapes.
-	for _, raw := range []string{
-		"{Title} - S{Season:00}E{Episode:00}/{Episode Title}",
-		`{Title}\S{Season:00}`,
-		"..",
-	} {
-		if err := Validate(raw); err == nil || !strings.Contains(err.Error(), "file name, not a path") {
-			t.Fatalf("Validate(%q) = %v, want the path refusal", raw, err)
-		}
-	}
-}
-
-// TestParseStillAcceptsLegacyPathTemplate pins validation-on-write only: a
-// template stored before the guard existed must still read and render, and the
-// rendered stem must be cleaned rather than carrying a separator through.
-func TestParseStillAcceptsLegacyPathTemplate(t *testing.T) {
-	const legacy = "{Title}/../../etc/x"
-	tmpl, err := Parse(legacy)
-	if err != nil {
-		t.Fatalf("Parse(%q) = %v, want the read path to stay permissive", legacy, err)
-	}
-	stem, err := tmpl.Render(Track{Title: "Spirited Away"})
-	if err != nil {
-		t.Fatalf("Render(%q) = %v", legacy, err)
-	}
-	if strings.ContainsAny(stem, `/\`) {
-		t.Fatalf("rendered stem %q still carries a path separator", stem)
-	}
-	if stem == "" || stem == "." || stem == ".." {
-		t.Fatalf("rendered stem %q is not a file name", stem)
-	}
-}
-
-func TestRenderRenamesNoLanguageIntoTheSuffix(t *testing.T) {
-	// The suffix comes from the track, never from the pattern: two tracks that
-	// differ only by language still get distinct names.
-	tr := Track{Title: "Spirited Away", Year: 2001, Variant: "dubbing", Codec: "eac3", Channels: "5.1"}
-	stem, err := mustParse(t, defaultMovieTemplate).Render(tr)
-	if err != nil {
-		t.Fatalf("Render: %v", err)
-	}
-	pl := VaultPath("/vault", Track{LangISO2: "pl"}, stem)
-	en := VaultPath("/vault", Track{LangISO2: "en"}, stem)
-	if !strings.HasSuffix(pl, ".pl.mka") || !strings.HasSuffix(en, ".en.mka") || pl == en {
-		t.Fatalf("paths = %q / %q, want distinct .<iso2>.mka names", pl, en)
+		t.Fatalf("VaultPath = %q, want %q", got, want)
 	}
 }
 
@@ -639,8 +651,6 @@ func TestTrashPathIsContainedAndUnique(t *testing.T) {
 		t.Fatalf("escape trash path = %q, want it confined to .trash", escape)
 	}
 
-	// Same inputs are deterministic; a different track, digest or second is a
-	// different name, so a later replacement never overwrites the trash.
 	again, err := TrashPath(41, sha, "Spirited Away (2001).pl.mka", now)
 	if err != nil || again != rel {
 		t.Fatalf("TrashPath is not deterministic: %q / %v", again, err)
