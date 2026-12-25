@@ -269,85 +269,154 @@ func TestFolderDerivedFoldersNeverEscape(t *testing.T) {
 	}
 }
 
-func mustTemplate(t *testing.T, raw string) naming.Template {
-	t.Helper()
-	tmpl, err := naming.Parse(raw)
-	if err != nil {
-		t.Fatalf("Parse(%q): %v", raw, err)
-	}
-	return tmpl
-}
-
-func TestExpectedRendersTheTemplateStemInsideTheProjectedFolder(t *testing.T) {
-	movie := mustTemplate(t, "{Title} ({Year}) [{Variant} {Codec} {Channels}]")
-	episode := mustTemplate(t, "{Title} - S{Season:00}E{Episode:00} - {Episode Title}")
-
+// TestExpectedRendersTheCanonicalStemInsideTheProjectedFolder pins the fixed
+// naming contract at the projection boundary: role, variant, primary id and
+// optional year/IMDb brackets are all rendered by naming.Render.
+func TestExpectedRendersTheCanonicalStemInsideTheProjectedFolder(t *testing.T) {
 	movieTrack := naming.Track{
-		Title: "Shrek", Year: 2001, Variant: "dubbing", Codec: "eac3",
-		Channels: "5.1", LangISO2: "pl",
+		Title: "Shrek", Year: 2001, TMDBID: 129, IMDBID: "tt0126029",
+		Variant: "dubbing", Role: "archival", LangISO2: "pl",
 	}
 	episodeTrack := naming.Track{
-		Title: "The Office", Year: 2005, Season: 2, Episode: 3,
-		EpisodeTitle: "Office Olympics", LangISO2: "pl",
+		Title: "The Office", Season: 2, Episode: 3, TVDBID: 81189,
+		IMDBID: "tt0386676", Variant: "dubbing", Role: "reference", LangISO2: "pl",
 	}
 
-	got, err := Expected(movieTrack, "movie", Projection{Folder: "movies/Shrek (2001)"}, movie, episode)
-	if err != nil {
-		t.Fatalf("Expected(movie): %v", err)
-	}
-	if want := "movies/Shrek (2001)/Shrek (2001) [Dubbing EAC3 5.1].pl.mka"; got != want {
-		t.Fatalf("movie path = %q, want %q", got, want)
+	tests := []struct {
+		name      string
+		track     naming.Track
+		mediaType string
+		folder    string
+		want      string
+	}{
+		{
+			name:      "movie with year and IMDb",
+			track:     movieTrack,
+			mediaType: "movie",
+			folder:    "movies/Shrek (2001)",
+			want:      "movies/Shrek (2001)/Shrek (2001) [tmdb-129] [imdb-tt0126029] [Dubbing] [Archival].pl.mka",
+		},
+		{
+			name: "movie without year or IMDb keeps role",
+			track: naming.Track{
+				Title: "Shrek", TMDBID: 129, Variant: "lektor", Role: "reference", LangISO2: "pl",
+			},
+			mediaType: "movie",
+			folder:    "movies/Shrek",
+			want:      "movies/Shrek/Shrek [tmdb-129] [Lektor] [Reference].pl.mka",
+		},
+		{
+			name:      "root folder path has no leading directory",
+			track:     movieTrack,
+			mediaType: "movie",
+			folder:    "",
+			want:      "Shrek (2001) [tmdb-129] [imdb-tt0126029] [Dubbing] [Archival].pl.mka",
+		},
+		{
+			name:      "episode with two-digit season and episode",
+			track:     episodeTrack,
+			mediaType: "series",
+			folder:    "tvseries/Show/Season 02",
+			want:      "tvseries/Show/Season 02/The Office - S02E03 [tvdb-81189] [imdb-tt0386676] [Dubbing] [Reference].pl.mka",
+		},
+		{
+			name: "episode with 100-scale season and episode",
+			track: naming.Track{
+				Title: "Long Show", Season: 100, Episode: 100, TVDBID: 12345,
+				Variant: "original", Role: "archival", LangISO2: "en",
+			},
+			mediaType: "series",
+			folder:    "tvseries/Long Show/Season 100",
+			want:      "tvseries/Long Show/Season 100/Long Show - S100E100 [tvdb-12345] [Original] [Archival].en.mka",
+		},
+		{
+			name: "special keeps S00E01",
+			track: naming.Track{
+				Title: "Long Show", Season: 0, Episode: 1, TVDBID: 12345,
+				Variant: "commentary", Role: "reference", LangISO2: "de",
+			},
+			mediaType: "series",
+			folder:    "tvseries/Long Show/Season 00",
+			want:      "tvseries/Long Show/Season 00/Long Show - S00E01 [tvdb-12345] [Commentary] [Reference].de.mka",
+		},
 	}
 
-	got, err = Expected(episodeTrack, "series", Projection{Folder: "tvseries/Show/Season 01"}, movie, episode)
-	if err != nil {
-		t.Fatalf("Expected(series): %v", err)
-	}
-	if want := "tvseries/Show/Season 01/The Office - S02E03 - Office Olympics.pl.mka"; got != want {
-		t.Fatalf("episode path = %q, want %q", got, want)
-	}
-
-	// An empty folder means the vault root: the stem is the whole path.
-	got, err = Expected(movieTrack, "movie", Projection{}, movie, episode)
-	if err != nil {
-		t.Fatalf("Expected(root): %v", err)
-	}
-	if want := "Shrek (2001) [Dubbing EAC3 5.1].pl.mka"; got != want {
-		t.Fatalf("root path = %q, want %q", got, want)
-	}
-
-	// Anything that is not "series" renders the movie template.
-	if _, err := Expected(movieTrack, "", Projection{Folder: "movies"}, movie, episode); err != nil {
-		t.Fatalf("Expected(unknown media type): %v", err)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := Expected(tc.track, tc.mediaType, Projection{Folder: tc.folder})
+			if err != nil {
+				t.Fatalf("Expected: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("path = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
-func TestExpectedRefusesOverLongPathsAndInvalidStems(t *testing.T) {
-	movie := mustTemplate(t, "{Title}")
-	episode := mustTemplate(t, "{Title}")
-
-	_, err := Expected(
-		naming.Track{Title: "Shrek", LangISO2: "pl"},
-		"movie",
-		Projection{Folder: strings.Repeat("d", naming.MaxPathBytes)},
-		movie, episode,
-	)
-	if err == nil {
-		t.Fatal("an over-long path was accepted")
-	}
-	if !strings.Contains(err.Error(), "limit") {
-		t.Fatalf("error = %v, want the byte limit", err)
+func TestExpectedPropagatesRenderAndPathErrors(t *testing.T) {
+	validMovie := naming.Track{
+		Title: "Shrek", Year: 2001, TMDBID: 129,
+		Variant: "dubbing", Role: "archival", LangISO2: "pl",
 	}
 
-	_, err = Expected(
-		naming.Track{Title: strings.Repeat("a", naming.MaxStemBytes+1), LangISO2: "pl"},
-		"movie",
-		Projection{Folder: "movies"},
-		movie, episode,
-	)
-	if err == nil {
-		t.Fatal("an invalid stem was accepted")
-	}
+	t.Run("movie missing primary id", func(t *testing.T) {
+		tr := validMovie
+		tr.TMDBID = 0
+		_, err := Expected(tr, "movie", Projection{Folder: "movies/Shrek (2001)"})
+		if err == nil {
+			t.Fatal("a movie without a tmdb id was accepted")
+		}
+		if !strings.Contains(err.Error(), "tmdb id") {
+			t.Fatalf("error = %v, want the missing tmdb id", err)
+		}
+	})
+
+	t.Run("series missing primary id", func(t *testing.T) {
+		tr := naming.Track{
+			Title: "The Office", Season: 1, Episode: 1,
+			Variant: "dubbing", Role: "archival", LangISO2: "pl",
+		}
+		_, err := Expected(tr, "series", Projection{Folder: "tvseries/Show/Season 01"})
+		if err == nil {
+			t.Fatal("a series without a tvdb id was accepted")
+		}
+		if !strings.Contains(err.Error(), "tvdb id") {
+			t.Fatalf("error = %v, want the missing tvdb id", err)
+		}
+	})
+
+	t.Run("unknown media type", func(t *testing.T) {
+		if _, err := Expected(validMovie, "", Projection{Folder: "movies"}); err == nil {
+			t.Fatal("an unknown media type was accepted")
+		}
+	})
+
+	t.Run("missing role", func(t *testing.T) {
+		tr := validMovie
+		tr.Role = ""
+		if _, err := Expected(tr, "movie", Projection{Folder: "movies/Shrek (2001)"}); err == nil {
+			t.Fatal("a missing role was accepted")
+		}
+	})
+
+	t.Run("over-long stem", func(t *testing.T) {
+		tr := validMovie
+		tr.Title = strings.Repeat("a", naming.MaxStemBytes)
+		if _, err := Expected(tr, "movie", Projection{Folder: "movies"}); err == nil {
+			t.Fatal("an over-long stem was accepted")
+		}
+	})
+
+	t.Run("over-long path", func(t *testing.T) {
+		_, err := Expected(validMovie, "movie", Projection{Folder: strings.Repeat("d", naming.MaxPathBytes)})
+		if err == nil {
+			t.Fatal("an over-long path was accepted")
+		}
+		if !strings.Contains(err.Error(), "limit") {
+			t.Fatalf("error = %v, want the byte limit", err)
+		}
+	})
 }
 
 // TestResolveRefusesRelativePathsThatEscapeTheVault is the containment table:

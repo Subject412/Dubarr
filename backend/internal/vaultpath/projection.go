@@ -7,7 +7,8 @@
 // movies/Shrek (2001), and an episode keeps the season segment arr already
 // wrote (tvseries/Show/Season 01).
 //
-// The stem comes from vault.naming (internal/naming). Folder, Expected and
+// The stem comes from the fixed naming contract (internal/naming), not an
+// operator setting; the folder stays the arr projection. Folder, Expected and
 // Locate are pure string work, so the same projection can be computed wherever
 // it is shown and a projection writes nothing. Resolve is the one exception: it
 // performs the containment check a stored relative path needs before a caller
@@ -34,8 +35,8 @@ const (
 	FailureOutsideRoots Failure = "outside_media_roots"
 )
 
-// Projection is where a track belongs when the arr layout and the naming
-// template are applied now.
+// Projection is where a track belongs when the arr layout and the fixed
+// naming contract are applied now.
 type Projection struct {
 	// Folder is the vault-relative folder for this track, e.g.
 	// "movies/Shrek (2001)" or "tvseries/Show/Season 01".
@@ -184,17 +185,15 @@ func usableFolder(folder string) bool {
 	return true
 }
 
-// Expected renders the stem and joins the projected folder to it. The result
-// is vault-relative and always ends in ".<iso2>.mka" via naming.VaultPath.
+// Expected renders the fixed canonical stem and joins the projected folder to
+// it. The result is vault-relative and always ends in ".<iso2>.mka" via
+// naming.VaultPath.
 //
-// An over-length path and an invalid stem are errors: they become the existing
+// An over-length path and any render error (missing primary id, invalid
+// variant/role/language, unusable title) are errors: they become the existing
 // name_invalid refusal in a preview, and nothing is written.
-func Expected(tr naming.Track, mediaType string, p Projection, movie, episode naming.Template) (string, error) {
-	tmpl := movie
-	if mediaType == "series" {
-		tmpl = episode
-	}
-	stem, err := tmpl.Render(tr)
+func Expected(tr naming.Track, mediaType string, p Projection) (string, error) {
+	stem, err := naming.Render(mediaType, tr)
 	if err != nil {
 		return "", err
 	}
