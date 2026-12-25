@@ -602,18 +602,18 @@ describe('separate Radarr and Sonarr sections (#194)', () => {
     })
   })
 
-  it('renders 14 cards and no *arr options category', async () => {
+  it('renders 13 cards and no *arr options category', async () => {
     mockFetch()
     renderShell('/settings')
     expect(await screen.findByRole('heading', { name: 'Storage paths' })).toBeInTheDocument()
 
     // 0.9 retires the shared card: its fields moved into the two product cards.
     // General leads the registry as the client-only appearance card.
-    expect(SETTINGS_SECTIONS).toHaveLength(14)
+    expect(SETTINGS_SECTIONS).toHaveLength(13)
     expect(SETTINGS_SECTIONS[0].key).toBe('general')
     expect(within(submenu()).queryByRole('link', { name: '*arr options' })).toBeNull()
     expect(document.getElementById('settings-arr-options')).toBeNull()
-    expect(document.querySelectorAll('section[id^="settings-"]')).toHaveLength(14)
+    expect(document.querySelectorAll('section[id^="settings-"]')).toHaveLength(13)
   })
 
   it('deep-links ?section=general to the first card and marks it active', async () => {
@@ -782,7 +782,7 @@ describe('settings landing card grid (#554)', () => {
     const grid = cardGrid()
     expect(grid).toHaveClass('theme-settings-card-grid')
     expect(within(grid).getAllByRole('link')).toHaveLength(SETTINGS_SECTIONS.length)
-    expect(SETTINGS_SECTIONS).toHaveLength(14)
+    expect(SETTINGS_SECTIONS).toHaveLength(13)
 
     const cards = within(grid).getAllByRole('link')
     expect(cards.map((card) => card.getAttribute('data-testid'))).toEqual(
