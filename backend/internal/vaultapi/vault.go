@@ -81,6 +81,10 @@ type Service struct {
 //	POST /api/vault/language-tags/apply    apply a previewed backfill, per file
 //	POST /api/vault/references/compress/preview  preview compressing archived reference tracks; writes nothing
 //	POST /api/vault/references/compress/apply    apply a previewed compression, per file
+//	GET  /api/vault/import/status       Vault Import readiness and configured vault root
+//	POST /api/vault/import/scan         scan the vault root read-only into preview rows
+//	GET  /api/vault/import/search-titles  mirror-only manual-match title search
+//	POST /api/vault/import/apply        rebuild catalogue rows for selected scanned files
 func RegisterRoutes(mux *http.ServeMux, deps Dependencies) *Service {
 	transcoder := deps.Transcoder
 	if transcoder == nil {
@@ -116,6 +120,10 @@ func RegisterRoutes(mux *http.ServeMux, deps Dependencies) *Service {
 	mux.Handle("POST /api/vault/language-tags/apply", admin(svc.handleLanguageTagsApply))
 	mux.Handle("POST /api/vault/references/compress/preview", admin(svc.handleReferenceCompressPreview))
 	mux.Handle("POST /api/vault/references/compress/apply", admin(svc.handleReferenceCompressApply))
+	mux.Handle("GET /api/vault/import/status", admin(svc.handleImportStatus))
+	mux.Handle("POST /api/vault/import/scan", admin(svc.handleImportScan))
+	mux.Handle("GET /api/vault/import/search-titles", admin(svc.handleImportSearchTitles))
+	mux.Handle("POST /api/vault/import/apply", admin(svc.handleImportApply))
 	return svc
 }
 
