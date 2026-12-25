@@ -182,10 +182,6 @@ export const SETTINGS_LABELS: Readonly<
     work_dir: 'Temp folder',
     output_dir: 'Mux output folder',
   },
-  'vault.naming': {
-    movie_template: 'Movie file name',
-    episode_template: 'Episode file name',
-  },
   'vault.options': {
     compress_references: 'Compress reference-only tracks',
   },

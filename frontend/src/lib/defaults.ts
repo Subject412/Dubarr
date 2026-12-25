@@ -10,7 +10,6 @@ import type {
   SyncDefaults,
   SyncStrategy,
   TargetTagFilter,
-  VaultNaming,
   VaultOptions,
   WatchOptions,
 } from './api'
@@ -118,13 +117,6 @@ export const DEFAULT_SETTINGS: DubarrSettings = {
   'watch.options': { scan_interval_sec: 60, stability_check_interval_sec: 4, process_mode: 'manual' },
   'arr.radarr.options': { poll_interval_sec: 300, hide_unmonitored_movies: true },
   'arr.sonarr.options': { poll_interval_sec: 300, hide_unmonitored_episodes: true },
-  // The shipped naming patterns (#47, `settings.Default*`). Nothing is renamed
-  // until an operator previews and applies a plan on the Vault page.
-  'vault.naming': {
-    movie_template: '{Title} ({Year}) [{Variant} {Codec} {Channels}]',
-    episode_template:
-      '{Title} - S{Season:00}E{Episode:00} - {Episode Title} [{Variant} {Codec} {Channels}]',
-  },
   // Opt-in (#261): an unset row means reference-only tracks are archived
   // losslessly, exactly like dub tracks. Mirrors settings.VaultOptions.
   'vault.options': { compress_references: false },
@@ -141,7 +133,6 @@ export type {
   SyncDefaults,
   SyncStrategy,
   TargetTagFilter,
-  VaultNaming,
   VaultOptions,
   WatchOptions,
 }
