@@ -479,3 +479,193 @@ func TestVaultTrackFilePathsByIDsWrapsReadError(t *testing.T) {
 		t.Errorf("error = %q, want it to name the vault track path read", err)
 	}
 }
+
+// TestEnsureVaultMediaPersistsAndFillsIMDB covers migration 0029's write path:
+// a newly inserted row stores its IMDb id, a supplied non-empty value fills an
+// existing empty/NULL slot, an existing non-empty value is never cleared or
+// overwritten, and VaultMediaIDByRecord stays read-only.
+func TestEnsureVaultMediaPersistsAndFillsIMDB(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	ctx := context.Background()
+
+	id, err := s.EnsureVaultMedia(ctx, VaultMediaRecord{
+		MediaType: "movie", Title: "Inserted", TMDBID: 501, IMDBID: "tt0000501",
+		FolderPath: "/vault/Inserted",
+	})
+	if err != nil {
+		t.Fatalf("EnsureVaultMedia(insert): %v", err)
+	}
+	readIMDB := func(mediaID int64) sql.NullString {
+		t.Helper()
+		var imdb sql.NullString
+		if err := s.DB.QueryRow(
+			`SELECT imdb_id FROM vault_media WHERE id = ?`, mediaID).Scan(&imdb); err != nil {
+			t.Fatalf("read vault_media %d imdb_id: %v", mediaID, err)
+		}
+		return imdb
+	}
+	if got := readIMDB(id); !got.Valid || got.String != "tt0000501" {
+		t.Fatalf("inserted imdb_id = %+v, want tt0000501", got)
+	}
+
+	// Re-ensuring with an empty value must not clear the stored id.
+	same, err := s.EnsureVaultMedia(ctx, VaultMediaRecord{
+		MediaType: "movie", Title: "Inserted", TMDBID: 501,
+		FolderPath: "/vault/Inserted",
+	})
+	if err != nil || same != id {
+		t.Fatalf("EnsureVaultMedia(empty re-run) = (%d, %v), want (%d, nil)", same, err, id)
+	}
+	if got := readIMDB(id); !got.Valid || got.String != "tt0000501" {
+		t.Fatalf("imdb_id after empty re-run = %+v, want tt0000501", got)
+	}
+
+	// Re-ensuring with a different non-empty value must not overwrite it.
+	if _, err := s.EnsureVaultMedia(ctx, VaultMediaRecord{
+		MediaType: "movie", Title: "Inserted", TMDBID: 501, IMDBID: "tt9999999",
+		FolderPath: "/vault/Inserted",
+	}); err != nil {
+		t.Fatalf("EnsureVaultMedia(overwrite attempt): %v", err)
+	}
+	if got := readIMDB(id); !got.Valid || got.String != "tt0000501" {
+		t.Fatalf("imdb_id after overwrite attempt = %+v, want tt0000501", got)
+	}
+
+	// A row inserted empty is filled when a later call supplies a value.
+	fillID, err := s.EnsureVaultMedia(ctx, VaultMediaRecord{
+		MediaType: "series", Title: "Fillable", TVDBID: 502,
+		FolderPath: "/vault/Fillable",
+	})
+	if err != nil {
+		t.Fatalf("EnsureVaultMedia(empty insert): %v", err)
+	}
+	if got := readIMDB(fillID); got.Valid {
+		t.Fatalf("empty insert imdb_id = %+v, want NULL", got)
+	}
+	same, err = s.EnsureVaultMedia(ctx, VaultMediaRecord{
+		MediaType: "series", Title: "Fillable", TVDBID: 502, IMDBID: "tt0000502",
+		FolderPath: "/vault/Fillable",
+	})
+	if err != nil || same != fillID {
+		t.Fatalf("EnsureVaultMedia(fill) = (%d, %v), want (%d, nil)", same, err, fillID)
+	}
+	if got := readIMDB(fillID); !got.Valid || got.String != "tt0000502" {
+		t.Fatalf("filled imdb_id = %+v, want tt0000502", got)
+	}
+
+	// VaultMediaIDByRecord is read-only: it finds the row but never fills it.
+	readOnlyID, err := s.EnsureVaultMedia(ctx, VaultMediaRecord{
+		MediaType: "movie", Title: "Read Only", TMDBID: 503,
+		FolderPath: "/vault/Read Only",
+	})
+	if err != nil {
+		t.Fatalf("EnsureVaultMedia(read-only fixture): %v", err)
+	}
+	foundID, found, err := s.VaultMediaIDByRecord(ctx, VaultMediaRecord{
+		MediaType: "movie", Title: "Read Only", TMDBID: 503, IMDBID: "tt0000503",
+	})
+	if err != nil || !found || foundID != readOnlyID {
+		t.Fatalf("VaultMediaIDByRecord = (%d, %v, %v), want (%d, true, nil)",
+			foundID, found, err, readOnlyID)
+	}
+	if got := readIMDB(readOnlyID); got.Valid {
+		t.Fatalf("VaultMediaIDByRecord wrote imdb_id = %+v, want NULL", got)
+	}
+}
+
+// TestListVaultTracksPrefersPersistedIMDB pins the listing read: a persisted
+// vault_media.imdb_id wins (including an orphan with no mirror row) while a
+// row with no persisted id still falls back to the deterministic mirror lookup.
+func TestListVaultTracksPrefersPersistedIMDB(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	ctx := context.Background()
+
+	addTrack := func(media VaultMediaRecord, path string) int64 {
+		t.Helper()
+		mediaID, err := s.EnsureVaultMedia(ctx, media)
+		if err != nil {
+			t.Fatalf("EnsureVaultMedia(%s): %v", media.Title, err)
+		}
+		trackID, err := s.RecordVaultTrack(ctx, VaultTrackRecord{
+			VaultMediaID: mediaID, GroupUUID: "g-" + path, LangISO2: "pl",
+			Variant: "dubbing", FilePath: path, SHA256: "sha-" + path,
+			Codec: "eac3", Channels: "2.0", ChannelCount: 2,
+		})
+		if err != nil {
+			t.Fatalf("RecordVaultTrack(%s): %v", path, err)
+		}
+		return trackID
+	}
+
+	// Orphan: persisted IMDb, no cache row at all.
+	orphanTrack := addTrack(VaultMediaRecord{
+		MediaType: "movie", Title: "Orphan", TMDBID: 601, IMDBID: "ttORPHAN",
+		FolderPath: "/vault/Orphan",
+	}, "/vault/Orphan/orphan.pl.mka")
+
+	// Persisted value beats a differing mirror row.
+	storedTrack := addTrack(VaultMediaRecord{
+		MediaType: "movie", Title: "Stored", TMDBID: 602, IMDBID: "ttSTORED",
+		FolderPath: "/vault/Stored",
+	}, "/vault/Stored/stored.pl.mka")
+
+	// No persisted value: the mirror fallback answers.
+	fallbackTrack := addTrack(VaultMediaRecord{
+		MediaType: "movie", Title: "Fallback", TMDBID: 603,
+		FolderPath: "/vault/Fallback",
+	}, "/vault/Fallback/fallback.pl.mka")
+
+	res, err := s.DB.ExecContext(ctx,
+		`INSERT INTO arr_instances (name, type, base_url, api_key_enc, api_key_last4, enabled)
+		 VALUES ('radarr', 'radarr', 'http://radarr:7878', 'enc', '0000', 1)`)
+	if err != nil {
+		t.Fatalf("insert arr instance: %v", err)
+	}
+	instanceID, err := res.LastInsertId()
+	if err != nil {
+		t.Fatalf("instance id: %v", err)
+	}
+	for _, item := range []struct {
+		externalID int64
+		tmdbID     int64
+		imdb       string
+	}{
+		{701, 602, "ttMIRROR602"},
+		{702, 603, "ttMIRROR603"},
+	} {
+		if _, err := s.DB.ExecContext(ctx,
+			`INSERT INTO arr_library_cache
+			 (arr_instance_id, media_type, external_item_id, tmdb_id, imdb_id, title,
+			  year, eligibility_status)
+			 VALUES (?, 'movie', ?, ?, ?, 'Mirror', 2001, 'eligible')`,
+			instanceID, item.externalID, item.tmdbID, item.imdb); err != nil {
+			t.Fatalf("insert mirror row %d: %v", item.tmdbID, err)
+		}
+	}
+
+	rows, err := s.ListVaultTracks(ctx)
+	if err != nil {
+		t.Fatalf("ListVaultTracks: %v", err)
+	}
+	byID := map[int64]VaultTrackListing{}
+	for _, row := range rows {
+		byID[row.ID] = row
+	}
+	if got := byID[orphanTrack].IMDBID; got != "ttORPHAN" {
+		t.Errorf("orphan listing imdb id = %q, want ttORPHAN", got)
+	}
+	if got := byID[storedTrack].IMDBID; got != "ttSTORED" {
+		t.Errorf("stored listing imdb id = %q, want ttSTORED (persisted wins over mirror)", got)
+	}
+	if got := byID[fallbackTrack].IMDBID; got != "ttMIRROR603" {
+		t.Errorf("fallback listing imdb id = %q, want ttMIRROR603", got)
+	}
+}

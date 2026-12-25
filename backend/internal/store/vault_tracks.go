@@ -17,6 +17,10 @@ type VaultMediaRecord struct {
 	Year      int
 	TMDBID    int64
 	TVDBID    int64
+	// IMDBID is the provider id persisted on vault_media (migration 0029) so an
+	// archived title keeps its [imdb-...] bracket even when the arr mirror row
+	// that supplied it is gone. Empty means unknown.
+	IMDBID string
 	// OriginalLanguageISO2 is the library's original language, when known.
 	OriginalLanguageISO2 string
 	FolderPath           string
@@ -101,7 +105,9 @@ type VaultTrackRecord struct {
 // inserting it when absent. Identity is (media_type, tmdb_id, tvdb_id); 0 ids
 // are matched as SQL NULL so a movie/series without an id is still found on the
 // next call. The read and the insert share a transaction, so concurrent callers
-// cannot create duplicates.
+// cannot create duplicates. When the existing row has no imdb_id yet and the
+// record supplies one, it is filled in; an existing non-empty imdb_id is never
+// cleared or overwritten (migration 0029).
 func (s *Store) EnsureVaultMedia(ctx context.Context, m VaultMediaRecord) (int64, error) {
 	if m.MediaType != "movie" && m.MediaType != "series" {
 		return 0, fmt.Errorf("store: vault media type %q is not movie/series", m.MediaType)
@@ -118,12 +124,24 @@ func (s *Store) EnsureVaultMedia(ctx context.Context, m VaultMediaRecord) (int64
 
 	tmdb, tvdb := nullableID(m.TMDBID), nullableID(m.TVDBID)
 	var id int64
+	var existingIMDB string
 	err = tx.QueryRowContext(ctx,
-		`SELECT id FROM vault_media
+		`SELECT id, COALESCE(imdb_id, '') FROM vault_media
 		 WHERE media_type = ? AND tmdb_id IS ? AND tvdb_id IS ?`,
-		m.MediaType, tmdb, tvdb).Scan(&id)
+		m.MediaType, tmdb, tvdb).Scan(&id, &existingIMDB)
 	switch {
 	case err == nil:
+		if existingIMDB == "" && m.IMDBID != "" {
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE vault_media SET imdb_id = ?
+				 WHERE id = ? AND (imdb_id IS NULL OR imdb_id = '')`,
+				m.IMDBID, id); err != nil {
+				return 0, fmt.Errorf("store: fill vault media imdb id: %w", err)
+			}
+			if err := tx.Commit(); err != nil {
+				return 0, fmt.Errorf("store: commit vault media: %w", err)
+			}
+		}
 		return id, nil
 	case !errors.Is(err, sql.ErrNoRows):
 		return 0, fmt.Errorf("store: read vault media: %w", err)
@@ -131,9 +149,9 @@ func (s *Store) EnsureVaultMedia(ctx context.Context, m VaultMediaRecord) (int64
 
 	res, err := tx.ExecContext(ctx,
 		`INSERT INTO vault_media
-		   (media_type, title, year, tmdb_id, tvdb_id, original_language_iso2, vault_folder_path)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		m.MediaType, m.Title, nullableInt(m.Year), tmdb, tvdb,
+		   (media_type, title, year, tmdb_id, tvdb_id, imdb_id, original_language_iso2, vault_folder_path)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.MediaType, m.Title, nullableInt(m.Year), tmdb, tvdb, nullableText(m.IMDBID),
 		nullableText(m.OriginalLanguageISO2), m.FolderPath)
 	if err != nil {
 		return 0, fmt.Errorf("store: insert vault media: %w", err)
@@ -315,7 +333,7 @@ func (s *Store) ListVaultTracks(ctx context.Context) ([]VaultTrackListing, error
 		       COALESCE(t.source_release_name, ''), CAST(t.created_at AS TEXT),
 		       COALESCE(alc.target_file_path, ''), COALESCE(alc.media_folder_path, ''),
 		       COALESCE(alc.episode_title, ''), COALESCE(m.tmdb_id, 0), COALESCE(m.tvdb_id, 0),
-		       COALESCE((
+		       COALESCE(NULLIF(m.imdb_id, ''), (
 		           SELECT c.imdb_id
 		             FROM arr_library_cache c
 		            WHERE c.media_type = CASE m.media_type WHEN 'movie' THEN 'movie' ELSE 'episode' END
