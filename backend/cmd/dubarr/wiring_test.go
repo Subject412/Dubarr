@@ -451,9 +451,9 @@ func TestWireExtractPipelineArchivesApprovedSource(t *testing.T) {
 	}
 
 	// The arr target lives under the configured media root, so the write path
-	// projects the archive into vault/media/, and the file name is the template
-	// stem. The settled policy exports the Polish dub and keeps the English
-	// reference, so the vault holds one file per selected track.
+	// projects the archive into vault/media/, and the file name is the fixed
+	// canonical stem. The settled policy exports the Polish dub and keeps the
+	// English reference, so the vault holds one file per selected track.
 	rows, err := rig.store.DB.Query(`
 		SELECT t.file_path, t.lang_iso2, t.variant, t.codec, t.channels, t.sha256,
 		       t.track_role, t.source_codec, t.source_channel_count,
@@ -464,10 +464,6 @@ func TestWireExtractPipelineArchivesApprovedSource(t *testing.T) {
 		t.Fatalf("read archived tracks: %v", err)
 	}
 	defer rows.Close()
-	tmpl, err := naming.Parse(settings.DefaultMovieTemplate)
-	if err != nil {
-		t.Fatalf("parse the shipped movie template: %v", err)
-	}
 	seen := map[string]bool{}
 	count := 0
 	for rows.Next() {
@@ -502,14 +498,15 @@ func TestWireExtractPipelineArchivesApprovedSource(t *testing.T) {
 		if mediaFolder != "media" {
 			t.Errorf("vault_folder_path = %q, want the relative title folder media", mediaFolder)
 		}
-		stem, err := tmpl.Render(naming.Track{
-			Title: "Shrek", Year: 2001, Variant: variant, Codec: codec, Channels: channels,
+		stem, err := naming.Render("movie", naming.Track{
+			Title: "Shrek", Year: 2001, TMDBID: 129, Variant: variant,
+			LangISO2: lang, Role: role,
 		})
 		if err != nil {
-			t.Fatalf("render the template stem: %v", err)
+			t.Fatalf("render the canonical stem: %v", err)
 		}
 		if want := stem + "." + lang + ".mka"; filepath.Base(filePath) != want {
-			t.Errorf("archived name = %q, want the template stem %q", filepath.Base(filePath), want)
+			t.Errorf("archived name = %q, want the canonical stem %q", filepath.Base(filePath), want)
 		}
 		if seen[filePath] {
 			t.Errorf("duplicate archived path %q", filePath)
@@ -644,8 +641,8 @@ func TestVaultWriteUsesTheConfirmedLanguage(t *testing.T) {
 
 // TestArchivePlanForProjectsTheArrFolder is the hook-level proof: the
 // folder comes from the arr target and the library roots the mirror recorded,
-// the stem from vault.naming, and a row without a target falls back to the vault
-// root instead of blocking the archive.
+// the stem from the fixed filename contract, and a row without a target falls
+// back to the vault root instead of blocking the archive.
 func TestArchivePlanForProjectsTheArrFolder(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -672,11 +669,13 @@ func TestArchivePlanForProjectsTheArrFolder(t *testing.T) {
 	movieFolder := filepath.Join(movies, "Shrek (2001)")
 	movieJob := store.ImportExtractionJob{
 		ID: 1, MediaType: "movie", Title: "Shrek", Year: 2001,
+		TMDBID:          809,
+		IMDBID:          "tt0126029",
 		TargetVideoPath: filepath.Join(movieFolder, "f.mkv"),
 		MediaFolderPath: movieFolder,
 	}
-	media, folder, stems, err := archivePlanFor(ctx, st, ss, "", movieJob, []extract.StagedTrack{
-		{Variant: "dubbing", Codec: "eac3", Channels: "5.1"},
+	media, folder, stems, err := archivePlanFor(ctx, st, ss, movieJob, []extract.StagedTrack{
+		{Language: "pol", Variant: "dubbing", Codec: "eac3", Channels: "5.1"},
 	})
 	if err != nil {
 		t.Fatalf("archivePlanFor(movie): %v", err)
@@ -684,20 +683,24 @@ func TestArchivePlanForProjectsTheArrFolder(t *testing.T) {
 	if folder != "movies/Shrek (2001)" || media.FolderPath != "movies/Shrek (2001)" {
 		t.Errorf("movie folder = %q / hint %q", folder, media.FolderPath)
 	}
-	if len(stems) != 1 || stems[0] != "Shrek (2001) [Dubbing EAC3 5.1]" {
-		t.Errorf("movie stems = %v, want the template stem", stems)
+	if media.IMDBID != "tt0126029" {
+		t.Errorf("media IMDBID = %q, want the queue row's tt0126029", media.IMDBID)
+	}
+	if len(stems) != 1 || stems[0] != "Shrek (2001) [tmdb-809] [imdb-tt0126029] [Dubbing] [Archival]" {
+		t.Errorf("movie stems = %v, want the canonical stem", stems)
 	}
 
 	season, episode := 1, 2
 	showFolder := filepath.Join(tv, "Show")
 	episodeJob := store.ImportExtractionJob{
 		ID: 2, MediaType: "episode", Title: "Show",
+		TVDBID:          81189,
 		TargetVideoPath: filepath.Join(showFolder, "Season 01", "e.mkv"),
 		MediaFolderPath: showFolder,
 		SeasonNumber:    &season, EpisodeNumber: &episode,
 	}
-	media, folder, stems, err = archivePlanFor(ctx, st, ss, "Epilogue", episodeJob, []extract.StagedTrack{
-		{Variant: "lektor", Codec: "ac3", Channels: "2.0"},
+	media, folder, stems, err = archivePlanFor(ctx, st, ss, episodeJob, []extract.StagedTrack{
+		{Language: "pol", Variant: "lektor", Role: store.TrackRoleArchival, Codec: "ac3", Channels: "2.0"},
 	})
 	if err != nil {
 		t.Fatalf("archivePlanFor(episode): %v", err)
@@ -705,15 +708,15 @@ func TestArchivePlanForProjectsTheArrFolder(t *testing.T) {
 	if folder != "tvseries/Show/Season 01" || media.FolderPath != "tvseries/Show" {
 		t.Errorf("episode folder = %q / hint %q", folder, media.FolderPath)
 	}
-	if len(stems) != 1 || stems[0] != "Show - S01E02 - Epilogue [Lektor AC3 2.0]" {
-		t.Errorf("episode stems = %v, want the episode template stem", stems)
+	if len(stems) != 1 || stems[0] != "Show - S01E02 [tvdb-81189] [Lektor] [Archival]" {
+		t.Errorf("episode stems = %v, want the canonical episode stem", stems)
 	}
 
 	// The target vanished between approval and extraction: archive at the root
-	// with the template stem rather than fail the row.
+	// with the canonical stem rather than fail the row.
 	movieJob.TargetVideoPath = ""
-	media, folder, stems, err = archivePlanFor(ctx, st, ss, "", movieJob, []extract.StagedTrack{
-		{Variant: "dubbing", Codec: "eac3", Channels: "5.1"},
+	media, folder, stems, err = archivePlanFor(ctx, st, ss, movieJob, []extract.StagedTrack{
+		{Language: "pol", Variant: "dubbing", Codec: "eac3", Channels: "5.1"},
 	})
 	if err != nil {
 		t.Fatalf("archivePlanFor(no target): %v", err)
@@ -721,8 +724,8 @@ func TestArchivePlanForProjectsTheArrFolder(t *testing.T) {
 	if folder != "" || media.FolderPath != "" {
 		t.Errorf("fallback folder = %q / hint %q, want the vault root", folder, media.FolderPath)
 	}
-	if len(stems) != 1 || stems[0] != "Shrek (2001) [Dubbing EAC3 5.1]" {
-		t.Errorf("fallback stems = %v, want the template stem", stems)
+	if len(stems) != 1 || stems[0] != "Shrek (2001) [tmdb-809] [imdb-tt0126029] [Dubbing] [Archival]" {
+		t.Errorf("fallback stems = %v, want the canonical stem", stems)
 	}
 }
 
@@ -766,12 +769,12 @@ func TestArchivePlanForSkipsARootInsideTheVault(t *testing.T) {
 	seedLibraryRoot(t, st, "movie", nested)
 	nestedFolder := filepath.Join(nested, "Shrek (2001)")
 	job := store.ImportExtractionJob{
-		ID: 1, MediaType: "movie", Title: "Shrek", Year: 2001,
+		ID: 1, MediaType: "movie", Title: "Shrek", Year: 2001, TMDBID: 809,
 		TargetVideoPath: filepath.Join(nestedFolder, "f.mkv"),
 		MediaFolderPath: nestedFolder,
 	}
-	media, folder, stems, err := archivePlanFor(ctx, st, ss, "", job, []extract.StagedTrack{
-		{Variant: "dubbing", Codec: "eac3", Channels: "5.1"},
+	media, folder, stems, err := archivePlanFor(ctx, st, ss, job, []extract.StagedTrack{
+		{Language: "pol", Variant: "dubbing", Codec: "eac3", Channels: "5.1"},
 	})
 	if err != nil {
 		t.Fatalf("archivePlanFor(nested root): %v", err)
@@ -779,8 +782,8 @@ func TestArchivePlanForSkipsARootInsideTheVault(t *testing.T) {
 	if folder != "" || media.FolderPath != "" {
 		t.Errorf("archived into %q / hint %q, want the vault root", folder, media.FolderPath)
 	}
-	if len(stems) != 1 || stems[0] != "Shrek (2001) [Dubbing EAC3 5.1]" {
-		t.Errorf("nested-root stems = %v, want the template stem", stems)
+	if len(stems) != 1 || stems[0] != "Shrek (2001) [tmdb-809] [Dubbing] [Archival]" {
+		t.Errorf("nested-root stems = %v, want the canonical stem", stems)
 	}
 
 	// The nested root is skipped, not the whole set: an untainted root still
@@ -789,8 +792,8 @@ func TestArchivePlanForSkipsARootInsideTheVault(t *testing.T) {
 	movieFolder := filepath.Join(movies, "Shrek (2001)")
 	job.TargetVideoPath = filepath.Join(movieFolder, "f.mkv")
 	job.MediaFolderPath = movieFolder
-	media, folder, _, err = archivePlanFor(ctx, st, ss, "", job, []extract.StagedTrack{
-		{Variant: "dubbing", Codec: "eac3", Channels: "5.1"},
+	media, folder, _, err = archivePlanFor(ctx, st, ss, job, []extract.StagedTrack{
+		{Language: "pol", Variant: "dubbing", Codec: "eac3", Channels: "5.1"},
 	})
 	if err != nil {
 		t.Fatalf("archivePlanFor(valid root): %v", err)
@@ -800,10 +803,166 @@ func TestArchivePlanForSkipsARootInsideTheVault(t *testing.T) {
 	}
 }
 
+// TestArchivePlanForRendersTheCanonicalContract covers the fixed filename
+// contract at the archive plan: optional year/IMDb, always-present variant and
+// role, ISO 639-1 language resolution, specials season 0, and the hard errors
+// for a missing primary id or an invalid language/variant/role.
+func TestArchivePlanForRendersTheCanonicalContract(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	ss := settings.New(st.DB)
+	if err := ss.Seed(ctx, dir); err != nil {
+		t.Fatalf("seed settings: %v", err)
+	}
+
+	season, episode := 1, 2
+	specialSeason, specialEpisode := 0, 5
+	movieJob := func(year int, imdb string) store.ImportExtractionJob {
+		return store.ImportExtractionJob{
+			ID: 1, MediaType: "movie", Title: "Shrek", Year: year,
+			TMDBID: 809, IMDBID: imdb,
+		}
+	}
+	episodeJob := func(season, episode *int) store.ImportExtractionJob {
+		return store.ImportExtractionJob{
+			ID: 2, MediaType: "episode", Title: "Show", TVDBID: 81189,
+			SeasonNumber: season, EpisodeNumber: episode,
+		}
+	}
+
+	cases := []struct {
+		name    string
+		job     store.ImportExtractionJob
+		track   extract.StagedTrack
+		want    string
+		wantErr []string
+	}{
+		{
+			name:  "movie without year or imdb, empty variant defaults to standard",
+			job:   movieJob(0, ""),
+			track: extract.StagedTrack{Language: "pol", Variant: ""},
+			want:  "Shrek [tmdb-809] [Standard] [Archival]",
+		},
+		{
+			name:  "movie with year and imdb, reference role",
+			job:   movieJob(2001, "tt0126029"),
+			track: extract.StagedTrack{Language: "eng", Variant: " Dubbing ", Role: store.TrackRoleReference},
+			want:  "Shrek (2001) [tmdb-809] [imdb-tt0126029] [Dubbing] [Reference]",
+		},
+		{
+			name:  "episode with series title, season, episode, variant and role",
+			job:   episodeJob(&season, &episode),
+			track: extract.StagedTrack{Language: "pol", Variant: "lektor", Role: store.TrackRoleArchival},
+			want:  "Show - S01E02 [tvdb-81189] [Lektor] [Archival]",
+		},
+		{
+			name:  "specials season zero is allowed",
+			job:   episodeJob(&specialSeason, &specialEpisode),
+			track: extract.StagedTrack{Language: "eng", Variant: "original", Role: store.TrackRoleReference},
+			want:  "Show - S00E05 [tvdb-81189] [Original] [Reference]",
+		},
+		{
+			name:    "invalid language",
+			job:     movieJob(2001, ""),
+			track:   extract.StagedTrack{Language: "und", Variant: "dubbing"},
+			wantErr: []string{"language", "und", "ISO 639-1"},
+		},
+		{
+			name:    "missing movie primary id",
+			job:     store.ImportExtractionJob{ID: 1, MediaType: "movie", Title: "Shrek", Year: 2001},
+			track:   extract.StagedTrack{Language: "pol", Variant: "dubbing"},
+			wantErr: []string{"tmdb id"},
+		},
+		{
+			name:    "missing episode primary id",
+			job:     store.ImportExtractionJob{ID: 2, MediaType: "episode", Title: "Show", SeasonNumber: &season, EpisodeNumber: &episode},
+			track:   extract.StagedTrack{Language: "pol", Variant: "dubbing"},
+			wantErr: []string{"tvdb id"},
+		},
+		{
+			name:    "invalid variant",
+			job:     movieJob(2001, ""),
+			track:   extract.StagedTrack{Language: "pol", Variant: "trailer"},
+			wantErr: []string{"variant"},
+		},
+		{
+			name:    "invalid role",
+			job:     movieJob(2001, ""),
+			track:   extract.StagedTrack{Language: "pol", Variant: "dubbing", Role: store.TrackRole("bogus")},
+			wantErr: []string{"role"},
+		},
+		{
+			name:    "episode without a season",
+			job:     episodeJob(nil, &episode),
+			track:   extract.StagedTrack{Language: "pol", Variant: "dubbing"},
+			wantErr: []string{"season"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, stems, err := archivePlanFor(ctx, st, ss, tc.job, []extract.StagedTrack{tc.track})
+			if len(tc.wantErr) > 0 {
+				if err == nil {
+					t.Fatalf("archivePlanFor succeeded with stem %q, want an error naming %v", stems, tc.wantErr)
+				}
+				for _, want := range tc.wantErr {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("error = %q, want it to contain %q", err, want)
+					}
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("archivePlanFor: %v", err)
+			}
+			if len(stems) != 1 || stems[0] != tc.want {
+				t.Fatalf("stems = %v, want [%s]", stems, tc.want)
+			}
+		})
+	}
+}
+
+// TestVaultHookIgnoresALegacyVaultNamingRow pins the no-shim regression: a
+// manually seeded vault.naming settings row (raw SQL, as a pre-migration
+// database would carry) has no effect on the archive, which still renders the
+// fixed canonical contract.
+func TestVaultHookIgnoresALegacyVaultNamingRow(t *testing.T) {
+	r := newVaultHookRig(t, "Shrek (2001) PL.mkv")
+	if _, err := r.st.DB.ExecContext(r.ctx,
+		`INSERT OR REPLACE INTO settings (key, value, updated_at)
+		 VALUES ('vault.naming', ?, CURRENT_TIMESTAMP)`,
+		`{"movie_template":"{Title}","episode_template":"{Title}"}`); err != nil {
+		t.Fatalf("seed the legacy vault.naming row: %v", err)
+	}
+	job := r.job(store.ImportTrackSelection{StreamIndex: 0, LangISO2: "pl"})
+	tracks := []extract.StagedTrack{{
+		StreamIndex: 0, Language: "pol", Variant: "dubbing",
+		Path: r.stage(t, "source.pl.mka", "polish dub"), Codec: "ac3",
+		Channels: "2.0", ChannelCount: 2, Duration: time.Second,
+	}}
+	if err := r.hook(r.ctx, job, tracks); err != nil {
+		t.Fatalf("vault hook with a legacy vault.naming row: %v", err)
+	}
+	var filePath string
+	if err := r.st.DB.QueryRowContext(r.ctx, `SELECT file_path FROM audio_tracks`).Scan(&filePath); err != nil {
+		t.Fatalf("read archived file_path: %v", err)
+	}
+	want := "Shrek (2001) [tmdb-809] [Dubbing] [Archival].pl.mka"
+	if got := filepath.Base(filePath); got != want {
+		t.Errorf("archived name = %q, want %s", got, want)
+	}
+}
+
 // TestArchivePlanForRendersTheImdbIDAtTheProjectedPath is the write-path half
-// of the {ImdbId} contract. A template that uses the token must land the archive
-// at exactly the path the Vault projection (vaultpath.Expected) derives,
-// otherwise every fresh archive is immediately needs_organise.
+// of the fixed filename contract. The archive must land at exactly the path
+// the Vault projection (vaultpath.Expected) derives, with the persisted IMDb id
+// in its own bracket, otherwise every fresh archive is immediately
+// needs_organise.
 func TestArchivePlanForRendersTheImdbIDAtTheProjectedPath(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -837,20 +996,10 @@ func TestArchivePlanForRendersTheImdbIDAtTheProjectedPath(t *testing.T) {
 		t.Fatalf("set storage.paths: %v", err)
 	}
 	seedLibraryRoot(t, st, "movie", movies)
-	const movieTemplate = "{Title} ({Year}) [{ImdbId}]"
-	namingRaw, err := json.Marshal(settings.VaultNaming{
-		MovieTemplate:   movieTemplate,
-		EpisodeTemplate: settings.DefaultEpisodeTemplate,
-	})
-	if err != nil {
-		t.Fatalf("marshal vault.naming: %v", err)
-	}
-	if err := ss.Set(ctx, settings.KeyVaultNaming, namingRaw); err != nil {
-		t.Fatalf("set vault.naming: %v", err)
-	}
 
 	job := store.ImportExtractionJob{
 		ID: 1, MediaType: "movie", Title: "Shrek", Year: 2001,
+		TMDBID:          809,
 		IMDBID:          "tt0126029",
 		TargetVideoPath: filepath.Join(movieFolder, "f.mkv"),
 		MediaFolderPath: movieFolder,
@@ -858,13 +1007,21 @@ func TestArchivePlanForRendersTheImdbIDAtTheProjectedPath(t *testing.T) {
 	staged := []extract.StagedTrack{{
 		Variant: "dubbing", Codec: "eac3", Channels: "5.1", ChannelCount: 6, Language: "pol",
 	}}
-	media, folder, stems, err := archivePlanFor(ctx, st, ss, "", job, staged)
+	media, folder, stems, err := archivePlanFor(ctx, st, ss, job, staged)
 	if err != nil {
 		t.Fatalf("archivePlanFor: %v", err)
 	}
 	mediaID, err := st.EnsureVaultMedia(ctx, media)
 	if err != nil {
 		t.Fatalf("EnsureVaultMedia: %v", err)
+	}
+	var persistedIMDB string
+	if err := st.DB.QueryRowContext(ctx,
+		`SELECT COALESCE(imdb_id, '') FROM vault_media WHERE id = ?`, mediaID).Scan(&persistedIMDB); err != nil {
+		t.Fatalf("read persisted imdb_id: %v", err)
+	}
+	if persistedIMDB != job.IMDBID {
+		t.Errorf("vault_media.imdb_id = %q, want %q", persistedIMDB, job.IMDBID)
 	}
 	set, err := st.CreateVaultSet(ctx, store.VaultSetCreate{
 		GroupUUID: "group-imdb", VaultMediaID: mediaID,
@@ -901,22 +1058,14 @@ func TestArchivePlanForRendersTheImdbIDAtTheProjectedPath(t *testing.T) {
 		t.Fatalf("Write: %v", err)
 	}
 
-	movieTmpl, err := naming.Parse(movieTemplate)
-	if err != nil {
-		t.Fatalf("Parse(%q): %v", movieTemplate, err)
-	}
-	episodeTmpl, err := naming.Parse(settings.DefaultEpisodeTemplate)
-	if err != nil {
-		t.Fatalf("parse the episode template: %v", err)
-	}
 	projection, failure := vaultpath.Folder(vaultDir, job.TargetVideoPath, job.MediaFolderPath, []string{movies})
 	if failure != vaultpath.FailureNone {
 		t.Fatalf("Folder: %q", failure)
 	}
 	expected, err := vaultpath.Expected(naming.Track{
-		Title: "Shrek", Year: 2001, Variant: "dubbing", Codec: "eac3",
-		Channels: "5.1", LangISO2: "pl", IMDBID: job.IMDBID,
-	}, "movie", projection, movieTmpl, episodeTmpl)
+		Title: "Shrek", Year: 2001, TMDBID: 809, Variant: "dubbing",
+		LangISO2: "pl", IMDBID: job.IMDBID, Role: string(store.TrackRoleArchival),
+	}, "movie", projection)
 	if err != nil {
 		t.Fatalf("Expected: %v", err)
 	}
@@ -1297,9 +1446,9 @@ func (r *extractRig) seedApprovedSourceAssigned(t *testing.T, sourcePath, title 
 	}
 	res, err = r.store.DB.ExecContext(ctx,
 		`INSERT INTO arr_library_cache
-		 (arr_instance_id, media_type, external_item_id, title, original_language_iso2, year,
+		 (arr_instance_id, media_type, external_item_id, tmdb_id, title, original_language_iso2, year,
 		  target_file_path, audio_languages_json, eligibility_status)
-		 VALUES (?, 'movie', 1, ?, 'en', ?, ?, '["en"]', 'eligible')`,
+		 VALUES (?, 'movie', 1, 129, ?, 'en', ?, ?, '["en"]', 'eligible')`,
 		instanceID, title, year, targetPath)
 	if err != nil {
 		t.Fatalf("insert library cache: %v", err)
@@ -1593,7 +1742,7 @@ func TestVaultHookReplacesTheChosenTrackInPlace(t *testing.T) {
 
 	job := store.ImportExtractionJob{
 		ID: queueID, Filename: "Shrek (2001) PL.DUB.mkv", MediaType: "movie",
-		Title: "Shrek", Year: 2001,
+		Title: "Shrek", Year: 2001, TMDBID: 809,
 		TargetVideoPath: target,
 		MediaFolderPath: movieFolder,
 	}
@@ -1853,7 +2002,7 @@ func TestVaultHookArchivesOneVaultSetPerExtraction(t *testing.T) {
 
 	job := store.ImportExtractionJob{
 		ID: queueID, Filename: "Shrek (2001) PL+EN.mkv", MediaType: "movie",
-		Title: "Shrek", Year: 2001,
+		Title: "Shrek", Year: 2001, TMDBID: 809,
 		TargetVideoPath: target,
 		MediaFolderPath: movieFolder,
 		// No Mux selection: an archive-only approval, so no sync job is born.
@@ -2200,11 +2349,12 @@ func TestCleanupSupersedesAnEmptySetFromACancelledRequest(t *testing.T) {
 	}
 }
 
-// TestVaultHookNamesTheArchiveFromTheQueueRowsOwnEpisodeTitle is the contract at the
-// consumer: two Sonarr instances disagree about S01E02's title, the queue row
-// is matched to the second instance's cache row, and the archived stem carries
-// that row's title rather than the other instance's.
-func TestVaultHookNamesTheArchiveFromTheQueueRowsOwnEpisodeTitle(t *testing.T) {
+// TestVaultHookArchivesCanonicalEpisodeNameAndLinksTheMatchedCacheRow pins the
+// canonical episode stem (series title, season/episode, ids, variant, role)
+// alongside the queue-row link: two Sonarr instances disagree about S01E02's
+// title, the queue row is matched to the second instance's cache row, and the
+// listing still names that row's episode title rather than the other instance's.
+func TestVaultHookArchivesCanonicalEpisodeNameAndLinksTheMatchedCacheRow(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	st, err := store.Open(dir)
@@ -2330,7 +2480,7 @@ func TestVaultHookNamesTheArchiveFromTheQueueRowsOwnEpisodeTitle(t *testing.T) {
 		t.Fatalf("vault hook: %v", err)
 	}
 
-	want := "Show - S01E02 - Nights Out [Lektor AC3 2.0].pl.mka"
+	want := "Show - S01E02 [tvdb-555] [Lektor] [Archival].pl.mka"
 	var found []string
 	err = filepath.WalkDir(vaultDir, func(path string, d os.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -2378,32 +2528,48 @@ func TestVaultHookNamesTheArchiveFromTheQueueRowsOwnEpisodeTitle(t *testing.T) {
 	}
 }
 
-// TestVaultHookFailsTheRowWhenTheTitleReadFails pins the failure contract: the
-// archive never proceeds with a guessed title when the cache row cannot be
-// read.
-func TestVaultHookFailsTheRowWhenTheTitleReadFails(t *testing.T) {
-	dir := t.TempDir()
-	st, err := store.Open(dir)
-	if err != nil {
-		t.Fatalf("store.Open: %v", err)
-	}
-	if err := st.Close(); err != nil {
-		t.Fatalf("close store: %v", err)
-	}
-
-	// The title read happens before anything is written, so neither the writer
-	// nor the settings store is reached on this path.
-	hook := newVaultHook(nil, st, nil)
-	err = hook(context.Background(), store.ImportExtractionJob{
-		ID: 7, MatchedLibraryCacheID: 42,
-	}, nil)
+// TestVaultHookRefusesAMissingPrimaryID pins the hard error before writing:
+// a matched movie with no TMDB id cannot render the fixed contract, so the
+// queue row fails and no vault file or audio_tracks row is created.
+func TestVaultHookRefusesAMissingPrimaryID(t *testing.T) {
+	r := newVaultHookRig(t, "Shrek (2001) PL.mkv")
+	job := r.job(store.ImportTrackSelection{StreamIndex: 0, LangISO2: "pl"})
+	job.TMDBID = 0
+	tracks := []extract.StagedTrack{{
+		StreamIndex: 0, Language: "pol", Variant: "dubbing",
+		Path: r.stage(t, "source.pl.mka", "polish dub"), Codec: "ac3",
+		Channels: "2.0", ChannelCount: 2, Duration: time.Second,
+	}}
+	err := r.hook(r.ctx, job, tracks)
 	if err == nil {
-		t.Fatal("the hook archived without an episode title")
+		t.Fatal("the hook archived a movie without a primary id")
 	}
-	for _, want := range []string{"queue row 7", "episode title"} {
+	for _, want := range []string{fmt.Sprintf("queue row %d", job.ID), "tmdb id"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error = %q, want it to name %q", err, want)
 		}
+	}
+	var tracksInDB int
+	if err := r.st.DB.QueryRowContext(r.ctx, `SELECT count(*) FROM audio_tracks`).Scan(&tracksInDB); err != nil {
+		t.Fatalf("count audio_tracks: %v", err)
+	}
+	if tracksInDB != 0 {
+		t.Errorf("audio_tracks rows = %d, want 0", tracksInDB)
+	}
+	var vaultFiles []string
+	if err := filepath.WalkDir(r.vaultDir, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if !d.IsDir() {
+			vaultFiles = append(vaultFiles, path)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("walk vault: %v", err)
+	}
+	if len(vaultFiles) != 0 {
+		t.Errorf("vault files = %v, want none", vaultFiles)
 	}
 }
 
@@ -2524,7 +2690,7 @@ func (r *vaultHookRig) stage(t *testing.T, name, content string) string {
 func (r *vaultHookRig) job(tracks ...store.ImportTrackSelection) store.ImportExtractionJob {
 	return store.ImportExtractionJob{
 		ID: r.queueID, Filename: r.filename, MediaType: "movie",
-		Title: "Shrek", Year: 2001,
+		Title: "Shrek", Year: 2001, TMDBID: 809,
 		TargetVideoPath: r.target,
 		MediaFolderPath: r.movieFolder,
 		SelectedTracks:  tracks,
