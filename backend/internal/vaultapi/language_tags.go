@@ -419,7 +419,7 @@ func newLanguageTagPlanID() string {
 // projection places it there. A row the projection cannot place (no arr target,
 // outside the roots, an unusable name) is not "needs organise" for this action
 // — only a row that has a canonical path and is not at it is skipped.
-func (s *Service) needsOrganiseByTrack(ctx context.Context, cfg namingConfig) (map[int64]bool, *organiseFailure) {
+func (s *Service) needsOrganiseByTrack(ctx context.Context, cfg projectionConfig) (map[int64]bool, *organiseFailure) {
 	projections, ferr := s.projectionsByTrack(ctx, cfg)
 	if ferr != nil {
 		return nil, ferr

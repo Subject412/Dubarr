@@ -12,10 +12,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/Subject412/dubarr/backend/internal/naming"
 	"github.com/Subject412/dubarr/backend/internal/settings"
 	"github.com/Subject412/dubarr/backend/internal/store"
-	"github.com/Subject412/dubarr/backend/internal/transcode"
 	"github.com/Subject412/dubarr/backend/internal/vaultpath"
 )
 
@@ -239,52 +237,50 @@ func (f *layoutFixture) list() layoutResponse {
 // that mixes relative and legacy absolute rows: every row resolves to the same
 // file, the expected path is projected from arr, and the four location states
 // plus their counts are exact.
-// TestProjectRowRendersTheRewrittenCodecTokens pins the projection the
-// compression rename relies on: a codec/layout change moves only the stem, and
-// the folder is unchanged. The inputs come from the plan row, never a probe.
-func TestProjectRowRendersTheRewrittenCodecTokens(t *testing.T) {
-	movie, err := naming.Parse(settings.DefaultMovieTemplate)
-	if err != nil {
-		t.Fatalf("parse the default movie template: %v", err)
-	}
-	cfg := namingConfig{
-		movie:    movie,
+// TestProjectRowRendersTheFixedCanonicalName pins the projection the listing
+// and Organise share: the stem is the fixed contract with the primary id,
+// optional persisted IMDb id, variant and role, and codec/channels never appear.
+func TestProjectRowRendersTheFixedCanonicalName(t *testing.T) {
+	cfg := projectionConfig{
 		vaultDir: "/vault",
 		roots:    []string{"/media/movies"},
 	}
 	row := store.VaultTrackPlanRow{
+		MediaType:          "movie",
 		Title:              "Movie",
 		Year:               2020,
+		TMDBID:             42,
+		IMDBID:             "tt0133093",
 		Variant:            "standard",
-		Codec:              "truehd",
-		Channels:           "7.1",
 		LangISO2:           "pl",
 		FilePath:           "movies/Movie (2020)/Movie (2020) [Standard TRUEHD 7.1].pl.mka",
 		ArrTargetPath:      "/media/movies/Movie (2020)/Movie (2020).mkv",
 		ArrMediaFolderPath: "/media/movies/Movie (2020)",
 	}
 
-	_, before, failure, err := projectRow(cfg, row)
+	_, got, failure, err := projectRow(cfg, row)
 	if err != nil || failure != vaultpath.FailureNone {
-		t.Fatalf("projectRow(before) = %q/%v/%v", before, failure, err)
+		t.Fatalf("projectRow = %q/%v/%v", got, failure, err)
 	}
-	row.Codec = transcode.CodecOpus
-	row.Channels = "2.0"
-	_, after, failure, err := projectRow(cfg, row)
-	if err != nil || failure != vaultpath.FailureNone {
-		t.Fatalf("projectRow(after) = %q/%v/%v", after, failure, err)
+	want := "movies/Movie (2020)/Movie (2020) [tmdb-42] [imdb-tt0133093] [Standard] [Archival].pl.mka"
+	if got != want {
+		t.Fatalf("projection = %q, want %q", got, want)
 	}
 
-	wantBefore := "movies/Movie (2020)/Movie (2020) [Standard TRUEHD 7.1].pl.mka"
-	wantAfter := "movies/Movie (2020)/Movie (2020) [Standard OPUS 2.0].pl.mka"
-	if before != wantBefore || after != wantAfter {
-		t.Fatalf("before/after = %q / %q, want %q / %q", before, after, wantBefore, wantAfter)
+	row.TrackRole = store.TrackRoleReference
+	_, got, failure, err = projectRow(cfg, row)
+	if err != nil || failure != vaultpath.FailureNone {
+		t.Fatalf("projectRow(reference) = %q/%v/%v", got, failure, err)
 	}
-	if filepath.Dir(after) != filepath.Dir(before) {
-		t.Errorf("the rendered folder moved: %q -> %q", before, after)
+	wantReference := "movies/Movie (2020)/Movie (2020) [tmdb-42] [imdb-tt0133093] [Standard] [Reference].pl.mka"
+	if got != wantReference {
+		t.Fatalf("reference projection = %q, want %q", got, wantReference)
 	}
-	if filepath.Base(after) == filepath.Base(before) {
-		t.Error("the codec tokens did not change the stem")
+
+	// A missing primary id is a render error, not a fallback name.
+	row.TMDBID = 0
+	if _, _, _, err := projectRow(cfg, row); err == nil {
+		t.Fatal("projectRow without a primary id succeeded, want a render error")
 	}
 }
 
@@ -292,7 +288,7 @@ func TestListVaultProjectsTheArrLayout(t *testing.T) {
 	f := newLayoutFixture(t)
 
 	// 1. A relative row already at its projected path.
-	shrekRel := "movies/Shrek (2001)/Shrek (2001) [Dubbing EAC3 5.1].pl.mka"
+	shrekRel := "movies/Shrek (2001)/Shrek (2001) [tmdb-129] [Dubbing] [Archival].pl.mka"
 	shrekSize := f.write(shrekRel)
 	shrekID := f.media("movie", "Shrek", 2001, 129)
 	f.target("Shrek", 2001, 129,
@@ -328,7 +324,7 @@ func TestListVaultProjectsTheArrLayout(t *testing.T) {
 
 	// 5. A legacy absolute row already where it belongs: in place, but the
 	// stored shape is still legacy_absolute.
-	bothRel := "movies/Both (1999)/Both (1999) [Dubbing EAC3 5.1].pl.mka"
+	bothRel := "movies/Both (1999)/Both (1999) [tmdb-304] [Dubbing] [Archival].pl.mka"
 	bothSize := f.write(bothRel)
 	bothID := f.media("movie", "Both", 1999, 304)
 	f.target("Both", 1999, 304,
@@ -355,7 +351,7 @@ func TestListVaultProjectsTheArrLayout(t *testing.T) {
 	}
 
 	shrek := byID[shrekTrack]
-	wantShrek := "movies/Shrek (2001)/Shrek (2001) [Dubbing EAC3 5.1].pl.mka"
+	wantShrek := "movies/Shrek (2001)/Shrek (2001) [tmdb-129] [Dubbing] [Archival].pl.mka"
 	if shrek.Path != shrekRel || shrek.ExpectedPath != wantShrek {
 		t.Errorf("shrek paths = %q / %q, want %q", shrek.Path, shrek.ExpectedPath, wantShrek)
 	}
@@ -370,7 +366,7 @@ func TestListVaultProjectsTheArrLayout(t *testing.T) {
 	}
 
 	akira := byID[akiraTrack]
-	wantAkira := "movies/Akira (1988)/Akira (1988) [Dubbing EAC3 5.1].pl.mka"
+	wantAkira := "movies/Akira (1988)/Akira (1988) [tmdb-301] [Dubbing] [Archival].pl.mka"
 	if akira.Path != akiraRel || akira.ExpectedPath != wantAkira {
 		t.Errorf("akira paths = %q / %q, want %q", akira.Path, akira.ExpectedPath, wantAkira)
 	}
@@ -438,5 +434,160 @@ func TestListVaultReportsNullSizeForAFileGoneFromDisk(t *testing.T) {
 	}
 	if item.Filename != filepath.Base(goneRel) {
 		t.Errorf("filename = %q, want %q", item.Filename, filepath.Base(goneRel))
+	}
+}
+
+// TestListVaultUsesFixedNamingRoleAndPersistedIMDb pins the fixed contract in
+// the listing: canonical names are in_place with the tmdb/tvdb, variant, role
+// and language groups; an old template name is needs_organise and untouched;
+// a missing primary id is a render error reported as needs_organise; and a
+// persisted vault_media.imdb_id keeps its [imdb-...] bracket.
+func TestListVaultUsesFixedNamingRoleAndPersistedIMDb(t *testing.T) {
+	f := newLayoutFixture(t)
+
+	// 1. Movie with a persisted IMDb id and a reference role, at its canonical name.
+	movieID, err := f.st.EnsureVaultMedia(context.Background(), store.VaultMediaRecord{
+		MediaType: "movie", Title: "Persisted", Year: 2001, TMDBID: 500,
+		IMDBID: "tt0000500", FolderPath: filepath.Join(f.vault, "movies", "Persisted (2001)"),
+	})
+	if err != nil {
+		t.Fatalf("EnsureVaultMedia(movie): %v", err)
+	}
+	f.target("Persisted", 2001, 500,
+		filepath.Join(f.moviesRoot, "Persisted (2001)"),
+		filepath.Join(f.moviesRoot, "Persisted (2001)", "f.mkv"))
+	movieRel := "movies/Persisted (2001)/Persisted (2001) [tmdb-500] [imdb-tt0000500] [Dubbing] [Reference].pl.mka"
+	f.write(movieRel)
+	movieTrack := f.track(movieID, movieRel, "dubbing", "eac3", "5.1")
+	if _, err := f.st.DB.Exec(`UPDATE audio_tracks SET track_role = 'reference' WHERE id = ?`, movieTrack); err != nil {
+		t.Fatalf("set reference role: %v", err)
+	}
+
+	// 2. Episode at its canonical name with the tvdb id.
+	episodeID, err := f.st.EnsureVaultMedia(context.Background(), store.VaultMediaRecord{
+		MediaType: "series", Title: "Show", Year: 2005, TVDBID: 600,
+		FolderPath: filepath.Join(f.vault, "tvseries", "Show (2005)"),
+	})
+	if err != nil {
+		t.Fatalf("EnsureVaultMedia(series): %v", err)
+	}
+	episodeFolder := filepath.Join(f.tvRoot, "Show (2005)")
+	if _, err := f.st.DB.Exec(
+		`INSERT INTO arr_library_cache
+		 (arr_instance_id, media_type, external_item_id, tvdb_id, title, year,
+		  season_number, episode_number, media_folder_path, target_file_path,
+		  eligibility_status, last_seen_at)
+		 VALUES (?, 'episode', ?, 600, 'Show', 2005, 1, 2, ?, ?, 'eligible', CURRENT_TIMESTAMP)`,
+		f.instanceID, f.seq+1,
+		episodeFolder, filepath.Join(episodeFolder, "Season 01", "S01E02.mkv")); err != nil {
+		t.Fatalf("insert episode arr row: %v", err)
+	}
+	f.seq++
+	season, episode := 1, 2
+	episodeRel := "tvseries/Show (2005)/Season 01/Show - S01E02 [tvdb-600] [Lektor] [Archival].pl.mka"
+	f.write(episodeRel)
+	episodeTrack, err := f.st.RecordVaultTrack(context.Background(), store.VaultTrackRecord{
+		VaultMediaID: episodeID, SeasonNumber: &season, EpisodeNumber: &episode,
+		GroupUUID: fmt.Sprintf("g-%d", f.seq), LangISO2: "pl", Variant: "lektor",
+		FilePath: episodeRel, SHA256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		Codec: "eac3", Channels: "2.0", ChannelCount: 2,
+	})
+	if err != nil {
+		t.Fatalf("RecordVaultTrack(episode): %v", err)
+	}
+
+	// 3. An old template-named row is needs_organise without any disk change.
+	oldID := f.media("movie", "OldFilm", 1999, 700)
+	f.target("OldFilm", 1999, 700,
+		filepath.Join(f.moviesRoot, "OldFilm (1999)"),
+		filepath.Join(f.moviesRoot, "OldFilm (1999)", "f.mkv"))
+	oldRel := "movies/OldFilm (1999)/OldFilm (1999) [Dubbing EAC3 5.1].pl.mka"
+	f.write(oldRel)
+	oldTrack := f.track(oldID, oldRel, "dubbing", "eac3", "5.1")
+
+	// 4. A row whose media lacks the required primary id cannot render a name.
+	noID, err := f.st.EnsureVaultMedia(context.Background(), store.VaultMediaRecord{
+		MediaType: "series", Title: "NoID", Year: 2008, TMDBID: 800,
+		FolderPath: filepath.Join(f.vault, "tvseries", "NoID (2008)"),
+	})
+	if err != nil {
+		t.Fatalf("EnsureVaultMedia(no id): %v", err)
+	}
+	noIDFolder := filepath.Join(f.tvRoot, "NoID (2008)")
+	if _, err := f.st.DB.Exec(
+		`INSERT INTO arr_library_cache
+		 (arr_instance_id, media_type, external_item_id, tmdb_id, title, year,
+		  season_number, episode_number, media_folder_path, target_file_path,
+		  eligibility_status, last_seen_at)
+		 VALUES (?, 'episode', ?, 800, 'NoID', 2008, 3, 4, ?, ?, 'eligible', CURRENT_TIMESTAMP)`,
+		f.instanceID, f.seq+1,
+		noIDFolder, filepath.Join(noIDFolder, "Season 03", "S03E04.mkv")); err != nil {
+		t.Fatalf("insert no-id arr row: %v", err)
+	}
+	f.seq++
+	noSeason, noEpisode := 3, 4
+	noIDRel := "tvseries/NoID (2008)/old.pl.mka"
+	f.write(noIDRel)
+	if _, err := f.st.RecordVaultTrack(context.Background(), store.VaultTrackRecord{
+		VaultMediaID: noID, SeasonNumber: &noSeason, EpisodeNumber: &noEpisode,
+		GroupUUID: fmt.Sprintf("g-%d", f.seq), LangISO2: "pl", Variant: "dubbing",
+		FilePath: noIDRel, SHA256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		Codec: "eac3", Channels: "5.1", ChannelCount: 6,
+	}); err != nil {
+		t.Fatalf("RecordVaultTrack(no id): %v", err)
+	}
+
+	body := f.list()
+	if len(body.Items) != 4 {
+		t.Fatalf("items = %d, want 4", len(body.Items))
+	}
+	byID := make(map[int64]layoutItem, len(body.Items))
+	for _, item := range body.Items {
+		byID[item.ID] = item
+	}
+
+	movie := byID[movieTrack]
+	wantMovie := "movies/Persisted (2001)/Persisted (2001) [tmdb-500] [imdb-tt0000500] [Dubbing] [Reference].pl.mka"
+	if movie.ExpectedPath != wantMovie || movie.LocationState != "in_place" {
+		t.Errorf("persisted movie = expected %q state %q, want %q/in_place",
+			movie.ExpectedPath, movie.LocationState, wantMovie)
+	}
+
+	ep := byID[episodeTrack]
+	wantEpisode := "tvseries/Show (2005)/Season 01/Show - S01E02 [tvdb-600] [Lektor] [Archival].pl.mka"
+	if ep.ExpectedPath != wantEpisode || ep.LocationState != "in_place" {
+		t.Errorf("episode = expected %q state %q, want %q/in_place",
+			ep.ExpectedPath, ep.LocationState, wantEpisode)
+	}
+
+	old := byID[oldTrack]
+	wantOld := "movies/OldFilm (1999)/OldFilm (1999) [tmdb-700] [Dubbing] [Archival].pl.mka"
+	if old.ExpectedPath != wantOld || old.LocationState != "needs_organise" {
+		t.Errorf("old template row = expected %q state %q, want %q/needs_organise",
+			old.ExpectedPath, old.LocationState, wantOld)
+	}
+	if _, err := os.Stat(filepath.Join(f.vault, oldRel)); err != nil {
+		t.Errorf("listing moved the old template file: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(f.vault, wantOld)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("listing created the canonical path: %v", err)
+	}
+
+	var noIDItem *layoutItem
+	for i := range body.Items {
+		if body.Items[i].Path == noIDRel {
+			noIDItem = &body.Items[i]
+		}
+	}
+	if noIDItem == nil {
+		t.Fatalf("missing-primary-id row absent from %+v", body.Items)
+	}
+	if noIDItem.ExpectedPath != "" || noIDItem.LocationState != "needs_organise" {
+		t.Errorf("missing primary id = expected %q state %q, want empty/needs_organise",
+			noIDItem.ExpectedPath, noIDItem.LocationState)
+	}
+	if body.NeedsOrganise != 2 || body.NoArrTarget != 0 || body.OutsideMediaRoots != 0 {
+		t.Errorf("counts = needs %d no-target %d outside %d, want 2/0/0",
+			body.NeedsOrganise, body.NoArrTarget, body.OutsideMediaRoots)
 	}
 }

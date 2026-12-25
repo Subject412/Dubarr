@@ -52,7 +52,7 @@ type referenceCompressPlan struct {
 	expires    time.Time
 	// cfg is the projection the plan was built from. Apply recomputes the
 	// post-compression name with it so the rename matches the Vault listing.
-	cfg namingConfig
+	cfg projectionConfig
 }
 
 // referenceCompressCandidate is one reference track the preview would encode.
@@ -80,10 +80,10 @@ type referenceCompressCandidate struct {
 	SourceCodec    string
 	SourceChannels int
 	// ExpectedAfter is the canonical vault-relative name the track will have
-	// once its codec-derived tokens render as Opus stereo. Empty when the
-	// template has no such token, the projection fails, or the folder changes.
-	// It is what the pre-encode collision check and the post-publish rename
-	// agree on.
+	// after compression. Under the fixed contract the name carries no codec, so
+	// it is normally empty (no rename); a non-empty value means the projection
+	// names a different same-folder path and the pre-encode collision check and
+	// the post-publish rename agree on it.
 	ExpectedAfter string
 }
 
@@ -451,16 +451,12 @@ func newReferenceCompressPlanID() string {
 }
 
 // referenceCompressExpectedAfter renders the name a compressed row will adopt.
-// The naming inputs are the plan row's stored metadata with the codec-derived
-// tokens set to the compression target; the probe codec is never used, because
-// the template renders the row. Empty means "do not rename": the template has
-// no codec token (the path is unchanged), the projection fails, or the target
-// moves folders (Organise owns folder moves).
-func referenceCompressExpectedAfter(cfg namingConfig, row store.VaultTrackPlanRow) string {
-	updated := row
-	updated.Codec = transcode.CodecOpus
-	updated.Channels = "2.0"
-	_, expected, failure, err := projectRow(cfg, updated)
+// The naming inputs are the plan row's stored metadata; the probe codec is
+// never used because the fixed contract ignores codec and channels. Empty
+// means "do not rename": the canonical path is unchanged, the projection fails,
+// or the target moves folders (Organise owns folder moves).
+func referenceCompressExpectedAfter(cfg projectionConfig, row store.VaultTrackPlanRow) string {
+	_, expected, failure, err := projectRow(cfg, row)
 	if err != nil || failure != vaultpath.FailureNone || expected == "" {
 		return ""
 	}
@@ -607,15 +603,15 @@ func (s *Service) referenceCompressOutcome(ctx context.Context, vaultDir string,
 }
 
 // compressReference encodes one candidate beside its destination, publishes it
-// through RewriteVerified, and adopts the canonical codec name the naming
-// template now renders. The vault file is only ever read; the destination
+// through RewriteVerified, and adopts the canonical name the fixed contract
+// now renders (normally unchanged). The vault file is only ever read; the destination
 // changes by the writer's atomic rename. published is false when the encode did
 // not clear the measured saving floor and the original was kept.
 //
 // A post-publication rename failure returns published=true and an error: the
 // bytes are already the compressed ones, so the caller reports a changed row
 // with the reason in detail rather than a failed compression.
-func (s *Service) compressReference(ctx context.Context, cfg namingConfig, cand referenceCompressCandidate) (referenceCompressRow, bool, error) {
+func (s *Service) compressReference(ctx context.Context, cfg projectionConfig, cand referenceCompressCandidate) (referenceCompressRow, bool, error) {
 	row := cand.row()
 	// Prove the bytes before reading them; the writer repeats this under its
 	// lock.
@@ -742,7 +738,7 @@ func (s *Service) compressReference(ctx context.Context, cfg namingConfig, cand 
 	// The file is new bytes; a cached probe of the old one must not survive.
 	s.prober.Invalidate(cand.Path)
 
-	// Adopt the name the template now renders for the updated row. A failure
+	// Adopt the name the fixed contract now renders for the updated row. A failure
 	// here leaves the bytes published at the old name; the caller reports it as
 	// a change with a detail, never as a lost compression.
 	newRel, expectedErr := s.expectedPathAfterCompression(ctx, cfg, cand.TrackID)
@@ -770,7 +766,7 @@ func (s *Service) compressReference(ctx context.Context, cfg namingConfig, cand 
 // occupied, before a byte is encoded. A target outside the vault or in another
 // folder is ignored: the post-publication rename skips it and Organise owns
 // folder moves.
-func checkReferenceCompressTarget(cfg namingConfig, cand referenceCompressCandidate) error {
+func checkReferenceCompressTarget(cfg projectionConfig, cand referenceCompressCandidate) error {
 	if cand.ExpectedAfter == "" || filepath.Clean(cand.ExpectedAfter) == filepath.Clean(cand.StoredPath) {
 		return nil
 	}
@@ -791,9 +787,9 @@ func checkReferenceCompressTarget(cfg namingConfig, cand referenceCompressCandid
 
 // expectedPathAfterCompression re-reads the plan row the rewrite just updated
 // and renders where it belongs now, with the same projection the plan used.
-// Empty means "leave the name alone": the template has no codec-derived token,
+// Empty means "leave the name alone": the fixed contract has no codec token,
 // the projection fails, or the folder moved (Organise owns that move).
-func (s *Service) expectedPathAfterCompression(ctx context.Context, cfg namingConfig, trackID int64) (string, error) {
+func (s *Service) expectedPathAfterCompression(ctx context.Context, cfg projectionConfig, trackID int64) (string, error) {
 	rows, err := s.store.VaultTrackPlanRows(ctx, "all", []int64{trackID})
 	if err != nil {
 		return "", fmt.Errorf("read track %d after compression: %w", trackID, err)

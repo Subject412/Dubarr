@@ -94,23 +94,6 @@ func (h *organiseHarness) setStorage() {
 	}
 }
 
-// setNaming writes the vault.naming section through the settings validator, so
-// a test pattern is exactly one an operator could have saved.
-func (h *organiseHarness) setNaming(movie, episode string) {
-	h.t.Helper()
-	body, err := json.Marshal(settings.VaultNaming{
-		MovieTemplate:   movie,
-		EpisodeTemplate: episode,
-	})
-	if err != nil {
-		h.t.Fatalf("marshal vault.naming: %v", err)
-	}
-	if err := settings.New(h.st.DB).Set(context.Background(), settings.KeyVaultNaming, body); err != nil {
-		h.t.Fatalf("set vault.naming: %v", err)
-	}
-}
-
-// rel is the vault-relative spelling of an absolute path inside the vault.
 func (h *organiseHarness) rel(path string) string {
 	h.t.Helper()
 	rel, err := filepath.Rel(h.vault, path)
@@ -481,7 +464,7 @@ func TestPreviewReturnsEverySourceToDestination(t *testing.T) {
 
 	byID := planFileByID(plan)
 	movie := byID[trackID]
-	wantMovie := "movies/Spirited Away (2001)/Spirited Away (2001) [Dubbing EAC3 5.1].pl.mka"
+	wantMovie := "movies/Spirited Away (2001)/Spirited Away (2001) [tmdb-129] [Dubbing] [Archival].pl.mka"
 	if movie.Source != h.rel(source) || movie.Destination != wantMovie || !movie.Changed || movie.Skip {
 		t.Fatalf("movie row = %+v, want source %q destination %q", movie, h.rel(source), wantMovie)
 	}
@@ -493,7 +476,7 @@ func TestPreviewReturnsEverySourceToDestination(t *testing.T) {
 	}
 
 	episodeRow := byID[episodeID]
-	wantEpisode := "tvseries/The Office (2005)/Season 02/The Office - S02E03 - Office Olympics [Lektor EAC3 2.0].pl.mka"
+	wantEpisode := "tvseries/The Office (2005)/Season 02/The Office - S02E03 [tvdb-42] [Lektor] [Archival].pl.mka"
 	if episodeRow.Source != h.rel(episodeSource) || episodeRow.Destination != wantEpisode || !episodeRow.Changed {
 		t.Fatalf("episode row = %+v, want source %q destination %q", episodeRow, h.rel(episodeSource), wantEpisode)
 	}
@@ -583,10 +566,11 @@ func TestPreviewSkipsTargetsOutsideTheMediaRoots(t *testing.T) {
 
 func TestPreviewNoPlanIDWhenEverythingIsInPlace(t *testing.T) {
 	h := newOrganiseHarness(t)
-	h.setNaming("{Title}", "{Title}")
 	movieID, folder := h.media("movie", "Spirited Away", 2001, 129)
 	h.arrTarget(movieID, nil, nil)
-	trackID, absolute := h.track(movieID, folder, "Spirited Away.pl.mka", "dubbing", "eac3", "5.1", "pl", nil, nil)
+	trackID, absolute := h.track(movieID, folder,
+		"Spirited Away (2001) [tmdb-129] [Dubbing] [Archival].pl.mka",
+		"dubbing", "eac3", "5.1", "pl", nil, nil)
 
 	// A legacy absolute row already at its projected path is a path-shape
 	// rewrite: the only thing left to do is store the relative spelling.
@@ -598,7 +582,7 @@ func TestPreviewNoPlanIDWhenEverythingIsInPlace(t *testing.T) {
 	if row.Reason != reasonPathShape || row.Skip || row.Changed {
 		t.Fatalf("row = %+v, want a path_shape row", row)
 	}
-	if want := "movies/Spirited Away (2001)/Spirited Away.pl.mka"; row.Destination != want {
+	if want := "movies/Spirited Away (2001)/Spirited Away (2001) [tmdb-129] [Dubbing] [Archival].pl.mka"; row.Destination != want {
 		t.Fatalf("destination = %q, want the relative spelling %q", row.Destination, want)
 	}
 	if plan.PlanID == "" {
@@ -635,10 +619,11 @@ func TestPreviewNoPlanIDWhenEverythingIsInPlace(t *testing.T) {
 // that the audio cannot be muxed or moved (#512).
 func TestPreviewReportsAVanishedUnchangedFile(t *testing.T) {
 	h := newOrganiseHarness(t)
-	h.setNaming("{Title}", "{Title}")
 	movieID, folder := h.media("movie", "Spirited Away", 2001, 129)
 	h.arrTarget(movieID, nil, nil)
-	trackID, absolute := h.track(movieID, folder, "Spirited Away.pl.mka", "dubbing", "eac3", "5.1", "pl", nil, nil)
+	trackID, absolute := h.track(movieID, folder,
+		"Spirited Away (2001) [tmdb-129] [Dubbing] [Archival].pl.mka",
+		"dubbing", "eac3", "5.1", "pl", nil, nil)
 	h.setStoredPath(trackID, h.rel(absolute))
 	if err := os.Remove(absolute); err != nil {
 		t.Fatalf("remove %s: %v", absolute, err)
@@ -700,7 +685,6 @@ func TestPreviewMissingFileKeepsTheActionableReason(t *testing.T) {
 // is reported without withholding a plan id from the rows that can still move.
 func TestPreviewMissingFileDoesNotBlockTheRestOfThePlan(t *testing.T) {
 	h := newOrganiseHarness(t)
-	h.setNaming("{Title}", "{Title}")
 
 	movedID, movedFolder := h.media("movie", "Spirited Away", 2001, 129)
 	h.arrTarget(movedID, nil, nil)
@@ -785,7 +769,6 @@ func TestPreviewHashChangesWhenASkippedTargetAppears(t *testing.T) {
 
 func TestPreviewGroupsFolderMovesByTitle(t *testing.T) {
 	h := newOrganiseHarness(t)
-	h.setNaming("{Title} ({Year})", "{Title} - S{Season:00}E{Episode:00} - {Variant}")
 
 	// A movie whose file is already named correctly but sits in the old
 	// (pre-arr) folder: only the folder changed.
@@ -795,7 +778,9 @@ func TestPreviewGroupsFolderMovesByTitle(t *testing.T) {
 	if err := os.MkdirAll(legacyMovieFolder, 0o755); err != nil {
 		t.Fatalf("mkdir legacy folder: %v", err)
 	}
-	h.track(movieID, legacyMovieFolder, "Spirited Away (2001).pl.mka", "dubbing", "eac3", "5.1", "pl", nil, nil)
+	h.track(movieID, legacyMovieFolder,
+		"Spirited Away (2001) [tmdb-129] [Dubbing] [Archival].pl.mka",
+		"dubbing", "eac3", "5.1", "pl", nil, nil)
 
 	// Two episodes moving into the arr season folder: the stem changes too.
 	seriesID, showFolder := h.media("series", "The Office", 2005, 42)
@@ -1140,13 +1125,16 @@ func TestApplyStalePlanAfterFileChanges(t *testing.T) {
 
 func TestApplyRefusesPathCycle(t *testing.T) {
 	h := newOrganiseHarness(t)
-	// The template is {Variant}, and both rows are named after the *other*
-	// variant, so each destination is the other track's source.
-	h.setNaming("{Variant}", "{Title} - {Episode Title}")
+	// Each row is stored under the *other* variant's canonical name, so each
+	// destination is the other track's source.
 	movieID, folder := h.media("movie", "Swapped", 2020, 9)
 	h.arrTarget(movieID, nil, nil)
-	first, firstSource := h.track(movieID, folder, "Lektor.pl.mka", "dubbing", "eac3", "5.1", "pl", nil, nil)
-	second, secondSource := h.track(movieID, folder, "Dubbing.pl.mka", "lektor", "eac3", "2.0", "pl", nil, nil)
+	first, firstSource := h.track(movieID, folder,
+		"Swapped (2020) [tmdb-9] [Lektor] [Archival].pl.mka",
+		"dubbing", "eac3", "5.1", "pl", nil, nil)
+	second, secondSource := h.track(movieID, folder,
+		"Swapped (2020) [tmdb-9] [Dubbing] [Archival].pl.mka",
+		"lektor", "eac3", "2.0", "pl", nil, nil)
 
 	plan := h.mustPreview()
 	destinations := map[string]int64{}
@@ -1182,11 +1170,14 @@ func TestApplyRefusesPathCycle(t *testing.T) {
 func TestPreviewAndApplyRefuseASwapUnderASymlinkedVault(t *testing.T) {
 	h := newOrganiseHarness(t)
 	h.symlinkVault()
-	h.setNaming("{Variant}", "{Title} - {Episode Title}")
 	movieID, folder := h.media("movie", "Swapped", 2020, 9)
 	h.arrTarget(movieID, nil, nil)
-	first, firstSource := h.track(movieID, folder, "Lektor.pl.mka", "dubbing", "eac3", "5.1", "pl", nil, nil)
-	second, secondSource := h.track(movieID, folder, "Dubbing.pl.mka", "lektor", "eac3", "2.0", "pl", nil, nil)
+	first, firstSource := h.track(movieID, folder,
+		"Swapped (2020) [tmdb-9] [Lektor] [Archival].pl.mka",
+		"dubbing", "eac3", "5.1", "pl", nil, nil)
+	second, secondSource := h.track(movieID, folder,
+		"Swapped (2020) [tmdb-9] [Dubbing] [Archival].pl.mka",
+		"lektor", "eac3", "2.0", "pl", nil, nil)
 
 	status, plan, body := h.previewAll()
 	if status != http.StatusOK {
@@ -1232,10 +1223,11 @@ func TestPreviewAndApplyRefuseASwapUnderASymlinkedVault(t *testing.T) {
 func TestInPlaceLegacyRowSpelledWithTheResolvedPathIsARewriteOnlyPlan(t *testing.T) {
 	h := newOrganiseHarness(t)
 	resolvedVault := h.symlinkVault()
-	h.setNaming("{Title}", "{Title}")
 	movieID, folder := h.media("movie", "Spirited Away", 2001, 129)
 	h.arrTarget(movieID, nil, nil)
-	trackID, absolute := h.track(movieID, folder, "Spirited Away.pl.mka", "dubbing", "eac3", "5.1", "pl", nil, nil)
+	trackID, absolute := h.track(movieID, folder,
+		"Spirited Away (2001) [tmdb-129] [Dubbing] [Archival].pl.mka",
+		"dubbing", "eac3", "5.1", "pl", nil, nil)
 
 	// The legacy row spells the path the way EvalSymlinks does, not the way
 	// storage.paths spells the vault.
@@ -1517,17 +1509,18 @@ func TestApplyMovesFilesIndividuallyAndLeavesForeignFilesAlone(t *testing.T) {
 // relative title folder.
 func TestApplyConvertsALegacyAbsoluteRowInPlace(t *testing.T) {
 	h := newOrganiseHarness(t)
-	h.setNaming("{Title}", "{Title}")
 	movieID, folder := h.media("movie", "Spirited Away", 2001, 129)
 	h.arrTarget(movieID, nil, nil)
-	trackID, absolute := h.track(movieID, folder, "Spirited Away.pl.mka", "dubbing", "eac3", "5.1", "pl", nil, nil)
+	trackID, absolute := h.track(movieID, folder,
+		"Spirited Away (2001) [tmdb-129] [Dubbing] [Archival].pl.mka",
+		"dubbing", "eac3", "5.1", "pl", nil, nil)
 	payload, err := os.ReadFile(absolute)
 	if err != nil {
 		t.Fatalf("read track: %v", err)
 	}
 
 	plan := h.mustPreview()
-	wantRelative := "movies/Spirited Away (2001)/Spirited Away.pl.mka"
+	wantRelative := "movies/Spirited Away (2001)/Spirited Away (2001) [tmdb-129] [Dubbing] [Archival].pl.mka"
 	if plan.Files[0].Reason != reasonPathShape || plan.Files[0].Skip || plan.Files[0].Destination != wantRelative {
 		t.Fatalf("row = %+v, want path_shape heading to %q", plan.Files[0], wantRelative)
 	}

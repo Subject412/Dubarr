@@ -67,7 +67,6 @@ const (
 // non-UI client.
 const (
 	codeInvalidRequest  = "invalid_request"
-	codeInvalidTemplate = "invalid_template"
 	codeNameInvalid     = "name_invalid"
 	codePlanTooLarge    = "plan_too_large"
 	codeJobsRunning     = "jobs_running"
@@ -321,7 +320,7 @@ type planFile struct {
 type organisePlan struct {
 	hash     string
 	scope    organiseScope
-	cfg      namingConfig
+	cfg      projectionConfig
 	files    []planFile
 	moves    []move
 	rewrites []rewrite
@@ -347,11 +346,9 @@ type rewrite struct {
 	relative string
 }
 
-// namingConfig is the parsed form of vault.naming plus the vault root and the
-// library roots the projection reads.
-type namingConfig struct {
-	movie     naming.Template
-	episode   naming.Template
+// projectionConfig is the vault root and the library roots the fixed-naming
+// projection reads.
+type projectionConfig struct {
 	vaultDir  string
 	vaultRoot string
 	roots     []string
@@ -639,9 +636,9 @@ func conflictMessage(c PlanConflict) string {
 
 // buildPlan renders every in-scope track and checks the filesystem invariants
 // that can be checked without mutating anything. It returns a failure (never a
-// partially built plan) for a template, scope or size problem.
+// partially built plan) for a naming, scope or size problem.
 func (s *Service) buildPlan(ctx context.Context, scope organiseScope) (*organisePlan, *organiseFailure) {
-	cfg, ferr := s.namingConfig(ctx)
+	cfg, ferr := s.projectionConfig(ctx)
 	if ferr != nil {
 		return nil, ferr
 	}
@@ -906,7 +903,7 @@ type trackProjection struct {
 }
 
 // projectionsByTrack projects every archived track once.
-func (s *Service) projectionsByTrack(ctx context.Context, cfg namingConfig) (map[int64]trackProjection, *organiseFailure) {
+func (s *Service) projectionsByTrack(ctx context.Context, cfg projectionConfig) (map[int64]trackProjection, *organiseFailure) {
 	rows, err := s.store.VaultTrackPlanRows(ctx, "all", nil)
 	if err != nil {
 		return nil, internalFailure(err)
@@ -935,19 +932,17 @@ func (s *Service) projectionsByTrack(ctx context.Context, cfg namingConfig) (map
 
 // projectRow derives one row's projection: the arr folder, its rendered stem,
 // and the failure that stops the derivation. A failure is data (the row is
-// reported), not an error; only an unusable template is an error.
-func projectRow(cfg namingConfig, row store.VaultTrackPlanRow) (vaultpath.Projection, string, vaultpath.Failure, error) {
+// reported), not an error; only an unrenderable name is an error.
+func projectRow(cfg projectionConfig, row store.VaultTrackPlanRow) (vaultpath.Projection, string, vaultpath.Failure, error) {
 	tr := naming.Track{
-		Title:        row.Title,
-		Year:         row.Year,
-		Variant:      row.Variant,
-		Codec:        row.Codec,
-		Channels:     row.Channels,
-		LangISO2:     row.LangISO2,
-		EpisodeTitle: row.EpisodeTitle,
-		TMDBID:       row.TMDBID,
-		TVDBID:       row.TVDBID,
-		IMDBID:       row.IMDBID,
+		Title:    row.Title,
+		Year:     row.Year,
+		Variant:  row.Variant,
+		Role:     string(row.TrackRole.Effective()),
+		LangISO2: row.LangISO2,
+		TMDBID:   row.TMDBID,
+		TVDBID:   row.TVDBID,
+		IMDBID:   row.IMDBID,
 	}
 	if row.Season != nil {
 		tr.Season = *row.Season
@@ -960,7 +955,7 @@ func projectRow(cfg namingConfig, row store.VaultTrackPlanRow) (vaultpath.Projec
 	if failure != vaultpath.FailureNone {
 		return vaultpath.Projection{}, "", failure, nil
 	}
-	expected, err := vaultpath.Expected(tr, row.MediaType, projected, cfg.movie, cfg.episode)
+	expected, err := vaultpath.Expected(tr, row.MediaType, projected)
 	if err != nil {
 		return projected, "", failure, err
 	}
@@ -1118,60 +1113,15 @@ func hashPlan(files []planFile) string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
-// namingConfig reads the templates, the vault root and the configured media
-// roots. A template that no longer validates is refused here rather than
-// half-applied: settings refuses such a write, but a hand-edited row is still
-// possible.
-func (s *Service) namingConfig(ctx context.Context) (namingConfig, *organiseFailure) {
-	var cfg namingConfig
+// projectionConfig reads the vault root and the configured media roots.
+func (s *Service) projectionConfig(ctx context.Context) (projectionConfig, *organiseFailure) {
+	var cfg projectionConfig
 	if s.settings == nil {
 		return cfg, &organiseFailure{
 			status:  http.StatusServiceUnavailable,
 			code:    codeServiceUnavail,
 			message: "settings are not configured",
 		}
-	}
-
-	section := settings.VaultNaming{
-		MovieTemplate:   settings.DefaultMovieTemplate,
-		EpisodeTemplate: settings.DefaultEpisodeTemplate,
-	}
-	if raw, ok, err := s.settings.Get(ctx, settings.KeyVaultNaming); err != nil {
-		return cfg, internalFailure(err)
-	} else if ok {
-		if err := json.Unmarshal(raw, &section); err != nil {
-			return cfg, &organiseFailure{
-				status:  http.StatusConflict,
-				code:    codeInvalidTemplate,
-				message: fmt.Sprintf("%s is not readable: %v", settings.KeyVaultNaming, err),
-			}
-		}
-	}
-
-	for _, field := range []struct {
-		name string
-		raw  string
-		dst  *naming.Template
-	}{
-		{"movie_template", section.MovieTemplate, &cfg.movie},
-		{"episode_template", section.EpisodeTemplate, &cfg.episode},
-	} {
-		if strings.TrimSpace(field.raw) == "" {
-			return cfg, &organiseFailure{
-				status:  http.StatusConflict,
-				code:    codeInvalidTemplate,
-				message: fmt.Sprintf("%s.%s is empty", settings.KeyVaultNaming, field.name),
-			}
-		}
-		tmpl, err := naming.Parse(field.raw)
-		if err != nil {
-			return cfg, &organiseFailure{
-				status:  http.StatusConflict,
-				code:    codeInvalidTemplate,
-				message: fmt.Sprintf("%s.%s: %v", settings.KeyVaultNaming, field.name, err),
-			}
-		}
-		*field.dst = tmpl
 	}
 
 	var paths settings.StoragePaths
