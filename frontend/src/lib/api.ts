@@ -364,18 +364,6 @@ export type ArrConnectionTestPayload = {
 }
 
 /**
- * `vault.naming`: the patterns that decide the *stem* of an archived track
- * inside the folder Dubarr already owns. The folder itself comes from the
- * arr library. They never carry the extension — every vault file still ends in
- * ".<language>.mka" — and nothing is renamed until an operator previews and
- * applies a plan on the Vault page.
- */
-export type VaultNaming = {
-  movie_template: string
-  episode_template: string
-}
-
-/**
  * `vault.options`: reference-only tracks (a language kept only for sync
  * timing, never a mux source) can be encoded once, at import, to Opus.
  * Defaults to false; existing vault tracks are never rewritten.
@@ -398,7 +386,6 @@ export type DubarrSettings = {
   // product is a strict-decode error server-side (0.9).
   'arr.radarr.options': ArrRadarrOptions
   'arr.sonarr.options': ArrSonarrOptions
-  'vault.naming': VaultNaming
   'vault.options': VaultOptions
 }
 

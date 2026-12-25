@@ -87,13 +87,6 @@ export const SETTINGS_SECTIONS = [
     group: 'storage',
   },
   {
-    key: 'vault.naming',
-    title: 'Vault naming',
-    description:
-      'How audio files are named inside the Audio Vault. This only changes the inside of the vault: your videos and audio are never renamed, moved or re-encoded, and nothing changes until you preview and apply a plan on the Vault page.',
-    group: 'vault',
-  },
-  {
     key: 'vault.options',
     title: 'Vault options',
     description:

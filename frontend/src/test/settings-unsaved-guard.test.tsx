@@ -373,27 +373,30 @@ describe('settings unsaved-changes guard', () => {
 
   it('keeps the dialog open, names the failed card and leaves its draft when a save fails', async () => {
     const user = userEvent.setup()
-    const fetchMock = mockFetch({ failKey: 'vault.naming' })
+    const fetchMock = mockFetch({ failKey: 'vault.options' })
     renderShell('/settings')
     await waitForSettings()
     await typeWatchFolder(user)
-    const movie = screen.getByLabelText('Movie file name')
-    await user.type(movie, ' alt')
+    const compress = screen.getByRole('switch', { name: 'Compress reference-only tracks' })
+    await user.click(compress)
 
     await user.click(libraryLink())
     await user.click(screen.getByRole('button', { name: 'Save and leave' }))
 
     const dialog = unsavedDialog()
     expect(
-      await within(dialog).findByText(/Could not save Vault naming: refused by the server/),
+      await within(dialog).findByText(/Could not save Vault options: refused by the server/),
     ).toBeInTheDocument()
     // Storage comes first in the registry, so its save landed; the vault draft
     // survives and the dialog is still asking.
     const payloads = putPayloads(fetchMock)
     expect(payloads).toHaveLength(2)
     expect(payloads[0]).toHaveProperty('storage.paths')
-    expect(payloads[1]).toHaveProperty('vault.naming')
-    expect((screen.getByLabelText('Movie file name') as HTMLInputElement).value).toContain(' alt')
+    expect(payloads[1]).toHaveProperty('vault.options')
+    expect(screen.getByRole('switch', { name: 'Compress reference-only tracks' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    )
     expect(screen.getByRole('button', { name: 'Save and leave' })).toBeEnabled()
     expect(screen.getByRole('button', { name: 'Stay' })).toBeEnabled()
   })
