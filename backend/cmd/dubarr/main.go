@@ -1085,14 +1085,7 @@ func loadArrPollInterval(ctx context.Context, st *settings.Store, key string) (t
 // projection.
 func newVaultHook(writer *vault.Writer, st *store.Store, settingsStore *settings.Store) extract.VaultHook {
 	return func(ctx context.Context, job store.ImportExtractionJob, tracks []extract.StagedTrack) (err error) {
-		// The title comes from the cache row the approval named, never from a
-		// survivor join or a neighbouring instance's row. A movie has
-		// no cache row id to read and needs no title.
-		episodeTitle, err := st.EpisodeTitleForCacheRow(ctx, job.MatchedLibraryCacheID)
-		if err != nil {
-			return fmt.Errorf("queue row %d: resolve the episode title: %w", job.ID, err)
-		}
-		media, folder, stems, err := archivePlanFor(ctx, st, settingsStore, episodeTitle, job, tracks)
+		media, folder, stems, err := archivePlanFor(ctx, st, settingsStore, job, tracks)
 		if err != nil {
 			return err
 		}
@@ -1449,11 +1442,11 @@ func (u *vaultSetUpgrade) fail(ctx context.Context, st *store.Store, cause error
 // when Write returned no entry. A path that cannot be resolved is an error,
 // which the caller treats as evidence rather than absence.
 func newMemberPublished(ctx context.Context, settingsStore *settings.Store, folder string, track extract.StagedTrack, stem string) (bool, error) {
-	cfg, err := loadWriteNaming(ctx, settingsStore)
+	paths, err := loadStoragePaths(ctx, settingsStore)
 	if err != nil {
-		return false, fmt.Errorf("read vault naming to check a failed new member: %w", err)
+		return false, fmt.Errorf("read storage paths to check a failed new member: %w", err)
 	}
-	if strings.TrimSpace(cfg.vaultDir) == "" {
+	if strings.TrimSpace(paths.VaultDir) == "" {
 		return false, errors.New("storage.paths.vault_dir is not configured to check a failed new member")
 	}
 	iso2 := probe.ISO639_1(track.Language)
@@ -1461,7 +1454,7 @@ func newMemberPublished(ctx context.Context, settingsStore *settings.Store, fold
 		return false, fmt.Errorf("language %q has no ISO 639-1 code to check a failed new member", track.Language)
 	}
 	finalPath := naming.VaultPath(
-		filepath.Join(cfg.vaultDir, filepath.FromSlash(strings.TrimSpace(folder))),
+		filepath.Join(paths.VaultDir, filepath.FromSlash(strings.TrimSpace(folder))),
 		naming.Track{LangISO2: iso2},
 		stem,
 	)
@@ -1599,79 +1592,22 @@ func vaultMediaFor(job store.ImportExtractionJob) (store.VaultMediaRecord, error
 		Year:                 job.Year,
 		TMDBID:               job.TMDBID,
 		TVDBID:               job.TVDBID,
+		IMDBID:               job.IMDBID,
 		OriginalLanguageISO2: job.OriginalLanguage,
 	}, nil
 }
 
-// writeNaming is what the write path reads from settings: the archive templates
-// and the vault folder so a root that overlaps it is skipped instead of being
-// projected into. Roots are not a setting: they come from the arr mirror.
-type writeNaming struct {
-	movie    naming.Template
-	episode  naming.Template
-	vaultDir string
-}
-
-// loadWriteNaming reads vault.naming once for one archive hook call. A missing
-// section keeps the shipped defaults; an unreadable or invalid row is an error,
-// because archiving with a name nobody configured is worse than failing the
-// queue row with a reason.
-func loadWriteNaming(ctx context.Context, settingsStore *settings.Store) (writeNaming, error) {
-	var out writeNaming
-	movie, err := naming.Parse(settings.DefaultMovieTemplate)
-	if err != nil {
-		return out, fmt.Errorf("default movie template: %w", err)
-	}
-	episode, err := naming.Parse(settings.DefaultEpisodeTemplate)
-	if err != nil {
-		return out, fmt.Errorf("default episode template: %w", err)
-	}
-	out.movie, out.episode = movie, episode
-	if settingsStore == nil {
-		return out, nil
-	}
-
-	if raw, ok, err := settingsStore.Get(ctx, settings.KeyVaultNaming); err != nil {
-		return out, fmt.Errorf("read %s: %w", settings.KeyVaultNaming, err)
-	} else if ok {
-		var section settings.VaultNaming
-		if err := json.Unmarshal(raw, &section); err != nil {
-			return out, fmt.Errorf("read %s: %w", settings.KeyVaultNaming, err)
-		}
-		if out.movie, err = naming.Parse(section.MovieTemplate); err != nil {
-			return out, fmt.Errorf("%s.movie_template: %w", settings.KeyVaultNaming, err)
-		}
-		if out.episode, err = naming.Parse(section.EpisodeTemplate); err != nil {
-			return out, fmt.Errorf("%s.episode_template: %w", settings.KeyVaultNaming, err)
-		}
-	}
-
-	if raw, ok, err := settingsStore.Get(ctx, settings.KeyStoragePaths); err != nil {
-		return out, fmt.Errorf("read %s: %w", settings.KeyStoragePaths, err)
-	} else if ok {
-		var paths settings.StoragePaths
-		if err := json.Unmarshal(raw, &paths); err != nil {
-			return out, fmt.Errorf("read %s: %w", settings.KeyStoragePaths, err)
-		}
-		out.vaultDir = paths.VaultDir
-	}
-	return out, nil
-}
-
 // archivePlanFor derives the vault media row, the vault-relative folder and one
-// template-rendered stem per staged track. episodeTitle is resolved by the
-// caller from the queue row's matched cache id; passing the string
-// keeps this function free of a database. The folder comes from the arr target
-// path under the library roots the mirror recorded (ADR-0025), with a root that
-// overlaps the vault skipped; a target that cannot be projected archives at the
-// vault root (decision 4), never blocks the archive. An unreadable root list is
-// an error rather than an empty one: it would silently file every track at the
-// vault root.
+// canonical stem per staged track. The fixed filename contract is hardcoded:
+// the vault folder comes from the arr target path under the library roots the
+// mirror recorded (ADR-0025), with a root that overlaps the vault skipped; a
+// target that cannot be projected archives at the vault root (decision 4),
+// never blocks the archive. An unreadable root list is an error rather than an
+// empty one: it would silently file every track at the vault root.
 func archivePlanFor(
 	ctx context.Context,
 	st *store.Store,
 	settingsStore *settings.Store,
-	episodeTitle string,
 	job store.ImportExtractionJob,
 	tracks []extract.StagedTrack,
 ) (store.VaultMediaRecord, string, []string, error) {
@@ -1679,7 +1615,7 @@ func archivePlanFor(
 	if err != nil {
 		return store.VaultMediaRecord{}, "", nil, err
 	}
-	cfg, err := loadWriteNaming(ctx, settingsStore)
+	paths, err := loadStoragePaths(ctx, settingsStore)
 	if err != nil {
 		return store.VaultMediaRecord{}, "", nil, fmt.Errorf("queue row %d: %w", job.ID, err)
 	}
@@ -1689,42 +1625,47 @@ func archivePlanFor(
 	}
 
 	folder := ""
-	if projection, failure := vaultpath.Folder(cfg.vaultDir, job.TargetVideoPath, job.MediaFolderPath, roots); failure == vaultpath.FailureNone {
+	if projection, failure := vaultpath.Folder(paths.VaultDir, job.TargetVideoPath, job.MediaFolderPath, roots); failure == vaultpath.FailureNone {
 		folder = projection.Folder
 		media.FolderPath = projection.TitleFolder
 	}
 
-	tmpl := cfg.movie
-	if media.MediaType == "series" {
-		tmpl = cfg.episode
-	}
 	stems := make([]string, len(tracks))
 	for i, track := range tracks {
+		lang, ok := probe.ParseLanguage(track.Language)
+		if !ok || lang.Code == "" {
+			return store.VaultMediaRecord{}, "", nil,
+				fmt.Errorf("queue row %d: language %q has no ISO 639-1 code for the vault filename", job.ID, track.Language)
+		}
 		// The writer normalizes an empty variant to "standard" before storing
 		// it; the stem renders the same value so the name and the row agree.
-		variant := strings.TrimSpace(track.Variant)
+		variant := strings.ToLower(strings.TrimSpace(track.Variant))
 		if variant == "" {
 			variant = "standard"
 		}
 		tr := naming.Track{
-			Title:        media.Title,
-			Year:         media.Year,
-			Variant:      variant,
-			Codec:        track.Codec,
-			Channels:     track.Channels,
-			LangISO2:     track.Language,
-			EpisodeTitle: episodeTitle,
-			TMDBID:       int(job.TMDBID),
-			TVDBID:       int(job.TVDBID),
-			IMDBID:       job.IMDBID,
+			Title:    media.Title,
+			Year:     media.Year,
+			TMDBID:   int(media.TMDBID),
+			TVDBID:   int(media.TVDBID),
+			IMDBID:   media.IMDBID,
+			Variant:  variant,
+			LangISO2: lang.Code,
+			Role:     string(track.Role.Effective()),
 		}
-		if job.SeasonNumber != nil {
+		if media.MediaType == "series" {
+			if job.SeasonNumber == nil || *job.SeasonNumber < 0 {
+				return store.VaultMediaRecord{}, "", nil,
+					fmt.Errorf("queue row %d: episode has no valid season number", job.ID)
+			}
+			if job.EpisodeNumber == nil || *job.EpisodeNumber <= 0 {
+				return store.VaultMediaRecord{}, "", nil,
+					fmt.Errorf("queue row %d: episode has no valid episode number", job.ID)
+			}
 			tr.Season = *job.SeasonNumber
-		}
-		if job.EpisodeNumber != nil {
 			tr.Episode = *job.EpisodeNumber
 		}
-		stem, err := tmpl.Render(tr)
+		stem, err := naming.Render(media.MediaType, tr)
 		if err != nil {
 			return store.VaultMediaRecord{}, "", nil, fmt.Errorf("queue row %d: render the archive name: %w", job.ID, err)
 		}
