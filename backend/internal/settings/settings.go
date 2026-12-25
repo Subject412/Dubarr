@@ -15,7 +15,6 @@
 //	arr.radarr.options Radarr poll cadence and hide-unmonitored-movies toggle
 //	arr.sonarr.options Sonarr poll cadence and hide-unmonitored-episodes toggle
 //	arr.connections    Radarr/Sonarr instances (API keys live in internal/secrets)
-//	vault.naming       arr-style vault file name patterns
 //	vault.options      reference-only track compression (opt-in, default off)
 //
 // mux/watch/arr sections are an extension of the original key list: the spec
@@ -48,7 +47,6 @@ import (
 
 	"github.com/Subject412/dubarr/backend/internal/analyze"
 	"github.com/Subject412/dubarr/backend/internal/langtoken"
-	"github.com/Subject412/dubarr/backend/internal/naming"
 	"github.com/Subject412/dubarr/backend/internal/probe"
 	"github.com/Subject412/dubarr/backend/internal/secrets"
 	"github.com/Subject412/dubarr/backend/internal/store"
@@ -74,7 +72,6 @@ const (
 	KeyArrSonarrOptions = "arr.sonarr.options"
 	KeyArrConnections   = "arr.connections"
 	KeyAudioOptions     = "audio.options"
-	KeyVaultNaming      = "vault.naming"
 	KeyVaultOptions     = "vault.options"
 )
 
@@ -97,7 +94,7 @@ var knownKeys = []string{
 	KeyStoragePaths, KeyLanguagesPolicy, KeyTargetTagFilter, KeySyncDefaults,
 	KeySyncStrategy, KeySecurityOptions, KeyMuxOptions, KeyWatchOptions,
 	KeyArrRadarrOptions, KeyArrSonarrOptions, KeyArrConnections,
-	KeyAudioOptions, KeyVaultNaming, KeyVaultOptions,
+	KeyAudioOptions, KeyVaultOptions,
 }
 
 // KnownKeys returns the writable section keys in stable order.
@@ -738,29 +735,6 @@ type ArrConnections struct {
 	Instances []ArrConnection `json:"instances"`
 }
 
-// The shipped vault naming patterns (#47). They are the arr-style names the
-// settings UI's "Arr style (recommended)" preset fills in, and the values the
-// plan documents byte for byte.
-const (
-	DefaultMovieTemplate   = "{Title} ({Year}) [{Variant} {Codec} {Channels}]"
-	DefaultEpisodeTemplate = "{Title} - S{Season:00}E{Episode:00} - {Episode Title} [{Variant} {Codec} {Channels}]"
-)
-
-// VaultNaming is the vault.naming section: the patterns that decide the *stem*
-// of an archived track inside the folder Dubarr already owns.
-//
-// The templates never carry the extension — every vault file ends in
-// ".<iso2>.mka" (internal/naming.VaultPath appends it) — which is why
-// {Language} is refused here with the documented message rather than stored and
-// later contradicted by the suffix.
-//
-// Nothing in this section renames anything: an apply is always an explicit
-// operator action against a fresh preview.
-type VaultNaming struct {
-	MovieTemplate   string `json:"movie_template"`
-	EpisodeTemplate string `json:"episode_template"`
-}
-
 // VaultOptions is the vault.options section.
 //
 // CompressReferences decides whether a reference-only track — a language kept
@@ -772,30 +746,6 @@ type VaultNaming struct {
 // references is the explicit, previewed Vault action instead.
 type VaultOptions struct {
 	CompressReferences bool `json:"compress_references"`
-}
-
-// UnmarshalJSON refuses the retired season_folder by name before the strict
-// decode: the vault folder now follows the arr library, whose path already
-// carries "Season 01", so a second knob could only disagree with it.
-//
-// The plain decode still runs with DisallowUnknownFields, because an
-// UnmarshalJSON method on the field type would otherwise let every other
-// unknown key through.
-func (v *VaultNaming) UnmarshalJSON(data []byte) error {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil {
-		return err
-	}
-	for name := range fields {
-		if strings.EqualFold(name, "season_folder") {
-			return errors.New("season_folder is no longer a setting: the vault folder now follows the arr library, whose path already carries the season; remove the key")
-		}
-	}
-	type plain VaultNaming
-	aux := struct{ *plain }{plain: (*plain)(v)}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	return dec.Decode(&aux)
 }
 
 // Store reads and writes settings sections on the shared database handle.
@@ -913,10 +863,6 @@ func Defaults(dataDir string) map[string]any {
 		// block switched on so the whole film is sampled. Seed writes the
 		// legacy balanced/off section instead on an existing install.
 		KeySyncStrategy: StrategyOptions(Preset(analyze.PresetMaximumAccuracy)),
-		KeyVaultNaming: VaultNaming{
-			MovieTemplate:   DefaultMovieTemplate,
-			EpisodeTemplate: DefaultEpisodeTemplate,
-		},
 		KeyVaultOptions: VaultOptions{
 			CompressReferences: false,
 		},
@@ -1154,9 +1100,8 @@ func (s *Store) legacyArrOptionsSeed(ctx context.Context, key string) (json.RawM
 // directly, so absence has to be materialized as the agreed default here too.
 //
 // It also canonicalises sections that lost a field: storage.paths,
-// languages.policy, security.options, mux.options, vault.naming and
-// sync.defaults must not keep serving a retired key from a row stored before it
-// was deleted.
+// languages.policy, security.options, mux.options and sync.defaults must not
+// keep serving a retired key from a row stored before it was deleted.
 func serveable(key, value string) json.RawMessage {
 	raw := json.RawMessage(value)
 	switch key {
@@ -1232,34 +1177,6 @@ func serveable(key, value string) json.RawMessage {
 			return raw
 		}
 		var p MuxOptions
-		if err := json.Unmarshal(cleaned, &p); err != nil {
-			return raw
-		}
-		blob, err := json.Marshal(p)
-		if err != nil {
-			return raw
-		}
-		return blob
-	case KeyVaultNaming:
-		// A row written before season_folder was retired still carries it,
-		// and VaultNaming.UnmarshalJSON refuses it by name, so the key is
-		// dropped before decoding. Re-marshalling the current schema then
-		// guarantees the API never serves a setting that no longer exists.
-		// The stored row is left untouched.
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &fields); err != nil {
-			return raw // a malformed legacy row keeps its raw bytes
-		}
-		for name := range fields {
-			if strings.EqualFold(name, "season_folder") {
-				delete(fields, name)
-			}
-		}
-		cleaned, err := json.Marshal(fields)
-		if err != nil {
-			return raw
-		}
-		var p VaultNaming
 		if err := json.Unmarshal(cleaned, &p); err != nil {
 			return raw
 		}
@@ -1900,13 +1817,6 @@ func normalize(key string, raw json.RawMessage) (string, error) {
 			err = validateStrategy(&p)
 		}
 		v = p
-	case KeyVaultNaming:
-		var p VaultNaming
-		err = strict(raw, &p)
-		if err == nil {
-			err = validateVaultNaming(&p)
-		}
-		v = p
 	case KeyVaultOptions:
 		var p VaultOptions
 		err = strict(raw, &p)
@@ -2384,26 +2294,6 @@ func validateArrConnections(p *ArrConnections) error {
 			return fmt.Errorf("instance %d: base_url must be an absolute http(s) URL", i)
 		}
 		inst.BaseURL = strings.TrimRight(inst.BaseURL, "/")
-	}
-	return nil
-}
-
-// validateVaultNaming is the one gate a naming pattern must pass, and it is the
-// same gate every other invalid setting passes: a pattern that fails
-// naming.Validate is refused here, with the section and field named, and the
-// stored row is left untouched.
-//
-// Trimming is the only rewriting performed. The two patterns must be present
-// and render something; the folder is not derived from a template any more.
-func validateVaultNaming(p *VaultNaming) error {
-	p.MovieTemplate = strings.TrimSpace(p.MovieTemplate)
-	p.EpisodeTemplate = strings.TrimSpace(p.EpisodeTemplate)
-
-	if err := naming.Validate(p.MovieTemplate); err != nil {
-		return fmt.Errorf("movie_template: %w", err)
-	}
-	if err := naming.Validate(p.EpisodeTemplate); err != nil {
-		return fmt.Errorf("episode_template: %w", err)
 	}
 	return nil
 }
