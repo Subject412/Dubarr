@@ -461,19 +461,14 @@ func (h *languageTagHarness) recordSevenOneReference(t *testing.T) (int64, strin
 	return id, location.Expected, content
 }
 
-// TestReferenceCompressApplyRenamesToTheCodecExpectedPath is #458: a compressed
-// reference adopts the name its updated codec renders, so path and expected_path
-// agree again and the row no longer needs an organise. The replacement audit and
-// its trash entry keep the old name.
-func TestReferenceCompressApplyRenamesToTheCodecExpectedPath(t *testing.T) {
+// TestReferenceCompressApplyKeepsTheFixedCanonicalName pins the compressed
+// reference staying at the fixed canonical name: the filename has no codec
+// token, so compression rewrites the bytes in place, the listing stays
+// in_place, and the replacement audit and its trash entry keep that name.
+func TestReferenceCompressApplyKeepsTheFixedCanonicalName(t *testing.T) {
 	h := newLanguageTagHarness(t)
 	trackID, oldRel, oldBytes := h.recordSevenOneReference(t)
 	oldAbs := filepath.Join(h.vaultDir, filepath.FromSlash(oldRel))
-	wantRel := strings.Replace(oldRel, "[Standard TRUEHD 7.1]", "[Standard OPUS 2.0]", 1)
-	if wantRel == oldRel {
-		t.Fatalf("the fixture name %q has no codec tokens to rename", oldRel)
-	}
-	wantAbs := filepath.Join(h.vaultDir, filepath.FromSlash(wantRel))
 
 	plan := h.previewReferences(t)
 	if plan.Candidates != 1 || plan.PlanID == "" {
@@ -488,36 +483,37 @@ func TestReferenceCompressApplyRenamesToTheCodecExpectedPath(t *testing.T) {
 	if len(resp.Changed) != 1 || len(resp.Failed) != 0 {
 		t.Fatalf("apply = %+v, want one changed row", resp)
 	}
-	if resp.Changed[0].Path != wantRel {
-		t.Errorf("changed path = %q, want the canonical name %q", resp.Changed[0].Path, wantRel)
+	if resp.Changed[0].Path != oldRel {
+		t.Errorf("changed path = %q, want the canonical name %q", resp.Changed[0].Path, oldRel)
 	}
 
-	if _, err := os.Stat(oldAbs); !os.IsNotExist(err) {
-		t.Errorf("the old name still exists: %v", err)
+	published, err := os.ReadFile(oldAbs)
+	if err != nil {
+		t.Fatalf("the canonical name is gone: %v", err)
 	}
-	if _, err := os.Stat(wantAbs); err != nil {
-		t.Fatalf("the canonical name was not written: %v", err)
+	if bytes.Equal(published, oldBytes) {
+		t.Error("the canonical file still holds the pre-compression bytes")
 	}
 
 	track, found, err := h.st.VaultTrackByID(h.ctx, trackID)
 	if err != nil || !found {
 		t.Fatalf("VaultTrackByID = (found=%v, err=%v)", found, err)
 	}
-	digest, err := hashFile(wantAbs)
+	digest, err := hashFile(oldAbs)
 	if err != nil {
-		t.Fatalf("hash the renamed file: %v", err)
+		t.Fatalf("hash the canonical file: %v", err)
 	}
-	if track.FilePath != wantRel || track.SHA256 != digest {
-		t.Errorf("row = path %q sha %q, want %q / %q", track.FilePath, track.SHA256, wantRel, digest)
+	if track.FilePath != oldRel || track.SHA256 != digest {
+		t.Errorf("row = path %q sha %q, want %q / %q", track.FilePath, track.SHA256, oldRel, digest)
 	}
 	if !strings.EqualFold(track.Codec, "opus") || track.Channels != "2.0" {
 		t.Errorf("row codec = %q/%q, want opus/2.0", track.Codec, track.Channels)
 	}
 
 	location := h.vaultLocations(t)[trackID]
-	if location.Expected != wantRel || location.State != "in_place" {
+	if location.Expected != oldRel || location.State != "in_place" {
 		t.Errorf("listing = expected %q state %q, want %q/in_place",
-			location.Expected, location.State, wantRel)
+			location.Expected, location.State, oldRel)
 	}
 
 	var status, finalPath, trashPath string
@@ -529,7 +525,7 @@ func TestReferenceCompressApplyRenamesToTheCodecExpectedPath(t *testing.T) {
 		t.Errorf("replacement = %s/%q, want completed/%q", status, finalPath, oldRel)
 	}
 	if !strings.HasSuffix(trashPath, filepath.Base(oldRel)) {
-		t.Errorf("trash path %q does not keep the old basename %q", trashPath, filepath.Base(oldRel))
+		t.Errorf("trash path %q does not keep the basename %q", trashPath, filepath.Base(oldRel))
 	}
 	trash, err := os.ReadFile(filepath.Join(h.vaultDir, filepath.FromSlash(trashPath)))
 	if err != nil {
@@ -539,166 +535,52 @@ func TestReferenceCompressApplyRenamesToTheCodecExpectedPath(t *testing.T) {
 		t.Error("the trash entry does not hold the pre-compression bytes")
 	}
 
-	// A second preview has nothing to compress and, crucially, no
-	// needs_organise skip left behind.
+	// A second preview has nothing to compress and no needs_organise skip left.
 	again := h.previewReferences(t)
 	if again.Candidates != 0 || len(again.Rows) != 1 || again.Rows[0].Reason != "already_opus" {
 		t.Fatalf("second preview = %+v, want zero candidates and already_opus", again)
 	}
 }
 
-// TestReferenceCompressApplyRefusesACanonicalNameCollision pins the no-overwrite
-// gate: an occupied canonical name fails the row before the encode and changes
-// nothing.
-func TestReferenceCompressApplyRefusesACanonicalNameCollision(t *testing.T) {
+// TestReferenceCompressPreviewSkipsAnOldTemplateName pins the fixed-naming
+// projection rule for references: a file still named by the retired template
+// needs an organise and is skipped without touching its bytes.
+func TestReferenceCompressPreviewSkipsAnOldTemplateName(t *testing.T) {
 	h := newLanguageTagHarness(t)
-	trackID, oldRel, oldBytes := h.recordSevenOneReference(t)
-	oldAbs := filepath.Join(h.vaultDir, filepath.FromSlash(oldRel))
-	wantRel := strings.Replace(oldRel, "[Standard TRUEHD 7.1]", "[Standard OPUS 2.0]", 1)
-	wantAbs := filepath.Join(h.vaultDir, filepath.FromSlash(wantRel))
-	collider := []byte("another track already owns this name")
-	if err := os.WriteFile(wantAbs, collider, 0o444); err != nil {
-		t.Fatalf("occupy the canonical name: %v", err)
-	}
-	before, found, err := h.st.VaultTrackByID(h.ctx, trackID)
-	if err != nil || !found {
-		t.Fatalf("VaultTrackByID = (found=%v, err=%v)", found, err)
+	h.seedMovieTarget(t)
+	oldName := "Movie (2020) [Standard TRUEHD 7.1].pl.mka"
+	path := filepath.Join(h.vaultDir, oldName)
+	mkAudio(t, path, referenceFixtureSeconds, "-c:a", "pcm_s16le")
+	trackID := h.recordReference(t, oldName, path, "truehd", 8, 8*48000*16, referenceFixtureSeconds*1000)
+	before, err := hashFile(path)
+	if err != nil {
+		t.Fatalf("hash: %v", err)
 	}
 
 	plan := h.previewReferences(t)
-	if plan.Candidates != 1 {
-		t.Fatalf("preview = %+v, want one candidate", plan)
+	if plan.Candidates != 0 || plan.PlanID != "" {
+		t.Fatalf("preview = %+v, want no candidates", plan)
 	}
-	rec, resp := h.applyReferences(t, map[string]any{
-		"plan_id": plan.PlanID, "plan_hash": plan.PlanHash, "confirm": true,
-	})
-	if rec.Code != http.StatusOK {
-		t.Fatalf("apply status = %d: %s", rec.Code, rec.Body.String())
+	if len(plan.Rows) != 1 || plan.Rows[0].TrackID != trackID ||
+		!plan.Rows[0].Skip || plan.Rows[0].Reason != tagReasonNeedsOrganise {
+		t.Fatalf("rows = %+v, want one needs_organise skip", plan.Rows)
 	}
-	if len(resp.Failed) != 1 || len(resp.Changed) != 0 {
-		t.Fatalf("apply = %+v, want one failed row", resp)
+	after, err := hashFile(path)
+	if err != nil {
+		t.Fatalf("hash after: %v", err)
 	}
-	if !strings.Contains(resp.Failed[0].Detail, "already taken") {
-		t.Errorf("detail = %q, want the collision", resp.Failed[0].Detail)
+	if after != before {
+		t.Error("a skipped reference's bytes changed")
 	}
-
-	got, err := os.ReadFile(oldAbs)
-	if err != nil || !bytes.Equal(got, oldBytes) {
-		t.Errorf("the original file changed: %v", err)
-	}
-	got, err = os.ReadFile(wantAbs)
-	if err != nil || !bytes.Equal(got, collider) {
-		t.Errorf("the colliding file changed: %v", err)
-	}
-	after, found, err := h.st.VaultTrackByID(h.ctx, trackID)
+	got, found, err := h.st.VaultTrackByID(h.ctx, trackID)
 	if err != nil || !found {
 		t.Fatalf("VaultTrackByID = (found=%v, err=%v)", found, err)
 	}
-	if after.FilePath != before.FilePath || after.SHA256 != before.SHA256 ||
-		after.Codec != before.Codec || after.ChannelCount != before.ChannelCount {
-		t.Errorf("the row changed: before %+v, after %+v", before, after)
+	if got.FilePath != oldName || got.Codec != "truehd" {
+		t.Errorf("row = %q/%q, want untouched", got.FilePath, got.Codec)
 	}
-	var replacements int
-	if err := h.st.DB.QueryRow(`SELECT count(*) FROM vault_replacements WHERE track_id = ?`, trackID).
-		Scan(&replacements); err != nil {
-		t.Fatalf("count replacements: %v", err)
-	}
-	if replacements != 0 {
-		t.Errorf("vault_replacements rows = %d, want none", replacements)
-	}
-	if n := len(h.previewReferences(t).Rows); n != 1 {
-		t.Errorf("preview rows after the refusal = %d, want the row still listed", n)
-	}
-}
-
-// TestReferenceCompressApplyReportsPublishedBytesWhenTheRenameFails is the
-// partial-success branch: the compressed bytes are published and the row's
-// digest/codec are updated, but a name that appears after the pre-encode check
-// makes only the canonical rename fail. The result is a changed row with a
-// detail, never a failed compression.
-func TestReferenceCompressApplyReportsPublishedBytesWhenTheRenameFails(t *testing.T) {
-	h := newLanguageTagHarness(t)
-	trackID, oldRel, oldBytes := h.recordSevenOneReference(t)
-	oldAbs := filepath.Join(h.vaultDir, filepath.FromSlash(oldRel))
-	wantRel := strings.Replace(oldRel, "[Standard TRUEHD 7.1]", "[Standard OPUS 2.0]", 1)
-	if wantRel == oldRel {
-		t.Fatalf("the fixture name %q has no codec tokens to rename", oldRel)
-	}
-	wantAbs := filepath.Join(h.vaultDir, filepath.FromSlash(wantRel))
-
-	plan := h.previewReferences(t)
-	if plan.Candidates != 1 || plan.PlanID == "" {
-		t.Fatalf("preview = %+v, want one candidate", plan)
-	}
-
-	// The real encode runs, then the sentinel appears at the canonical name:
-	// the pre-encode check already passed, so only RenameVerified collides.
-	sentinel := []byte("collision")
-	h.svc.transcoder = transcode.New(transcode.Dependencies{
-		LookPath: func(name string) (string, error) { return name, nil },
-		Run: func(ctx context.Context, name string, args ...string) ([]byte, error) {
-			out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
-			if err != nil {
-				return out, err
-			}
-			if name == "ffmpeg" {
-				if werr := os.WriteFile(wantAbs, sentinel, 0o644); werr != nil {
-					return nil, fmt.Errorf("write the rename collision: %w", werr)
-				}
-			}
-			return out, nil
-		}})
-
-	rec, resp := h.applyReferences(t, map[string]any{
-		"plan_id": plan.PlanID, "plan_hash": plan.PlanHash, "confirm": true,
-	})
-	if rec.Code != http.StatusOK {
-		t.Fatalf("apply status = %d: %s", rec.Code, rec.Body.String())
-	}
-	if len(resp.Changed) != 1 || len(resp.Failed) != 0 {
-		t.Fatalf("apply = changed %+v failed %+v, want one changed row", resp.Changed, resp.Failed)
-	}
-	row := resp.Changed[0]
-	if row.TrackID != trackID || row.Path != oldRel || !row.Changed {
-		t.Errorf("changed row = %+v, want track %d at the old path %q", row, trackID, oldRel)
-	}
-	if !strings.Contains(row.Detail, "exists") {
-		t.Errorf("detail = %q, want the rename collision", row.Detail)
-	}
-
-	// The compressed bytes really were published at the old name.
-	published, err := os.ReadFile(oldAbs)
-	if err != nil {
-		t.Fatalf("read the old name: %v", err)
-	}
-	if bytes.Equal(published, oldBytes) {
-		t.Error("the old name still holds the pre-compression bytes")
-	}
-	digest, err := hashFile(oldAbs)
-	if err != nil {
-		t.Fatalf("hash the published file: %v", err)
-	}
-	track, found, err := h.st.VaultTrackByID(h.ctx, trackID)
-	if err != nil || !found {
-		t.Fatalf("VaultTrackByID = (found=%v, err=%v)", found, err)
-	}
-	if track.SHA256 != digest {
-		t.Errorf("row sha = %q, want the published %q", track.SHA256, digest)
-	}
-	if track.FilePath != oldRel {
-		t.Errorf("row path = %q, want the old name %q", track.FilePath, oldRel)
-	}
-	if !strings.EqualFold(track.Codec, "opus") || track.Channels != "2.0" {
-		t.Errorf("row codec = %q/%q, want opus/2.0", track.Codec, track.Channels)
-	}
-
-	// The canonical name still holds the sentinel: nothing overwrote it.
-	got, err := os.ReadFile(wantAbs)
-	if err != nil {
-		t.Fatalf("read the canonical name: %v", err)
-	}
-	if !bytes.Equal(got, sentinel) {
-		t.Error("the canonical name was overwritten")
+	if location := h.vaultLocations(t)[trackID]; location.State != "needs_organise" {
+		t.Errorf("listing state = %q, want needs_organise", location.State)
 	}
 }
 
@@ -706,7 +588,6 @@ func TestReferenceCompressApplyReportsPublishedBytesWhenTheRenameFails(t *testin
 // a template that renders no codec-derived token compresses in place.
 func TestReferenceCompressApplyWithoutCodecTokensKeepsTheName(t *testing.T) {
 	h := newLanguageTagHarness(t)
-	h.setNaming("{Title} ({Year})", "{Title}")
 	h.seedMovieTarget(t)
 	path := filepath.Join(h.vaultDir, "Movie (2020).pl.mka")
 	mkAudio(t, path, referenceFixtureSeconds, "-c:a", "pcm_s16le")

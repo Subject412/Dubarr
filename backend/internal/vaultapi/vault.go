@@ -81,6 +81,10 @@ type Service struct {
 //	POST /api/vault/language-tags/apply    apply a previewed backfill, per file
 //	POST /api/vault/references/compress/preview  preview compressing archived reference tracks; writes nothing
 //	POST /api/vault/references/compress/apply    apply a previewed compression, per file
+//	GET  /api/vault/import/status       Vault Import readiness and configured vault root
+//	POST /api/vault/import/scan         scan the vault root read-only into preview rows
+//	GET  /api/vault/import/search-titles  mirror-only manual-match title search
+//	POST /api/vault/import/apply        rebuild catalogue rows for selected scanned files
 func RegisterRoutes(mux *http.ServeMux, deps Dependencies) *Service {
 	transcoder := deps.Transcoder
 	if transcoder == nil {
@@ -116,6 +120,10 @@ func RegisterRoutes(mux *http.ServeMux, deps Dependencies) *Service {
 	mux.Handle("POST /api/vault/language-tags/apply", admin(svc.handleLanguageTagsApply))
 	mux.Handle("POST /api/vault/references/compress/preview", admin(svc.handleReferenceCompressPreview))
 	mux.Handle("POST /api/vault/references/compress/apply", admin(svc.handleReferenceCompressApply))
+	mux.Handle("GET /api/vault/import/status", admin(svc.handleImportStatus))
+	mux.Handle("POST /api/vault/import/scan", admin(svc.handleImportScan))
+	mux.Handle("GET /api/vault/import/search-titles", admin(svc.handleImportSearchTitles))
+	mux.Handle("POST /api/vault/import/apply", admin(svc.handleImportApply))
 	return svc
 }
 
@@ -152,8 +160,8 @@ type VaultItem struct {
 	Folder string `json:"folder"`
 	// Path is the vault-relative stored path.
 	Path string `json:"path"`
-	// ExpectedPath is the projection of the arr layout and the naming template.
-	// It is empty when no folder can be derived.
+	// ExpectedPath is the projection of the arr layout and the fixed canonical
+	// filename contract. It is empty when no folder can be derived.
 	ExpectedPath string `json:"expected_path"`
 	// LocationState is the four-value closed set from vaultpath.Location.
 	LocationState string `json:"location_state"`
@@ -209,16 +217,14 @@ func (s *Service) handleList(w http.ResponseWriter, r *http.Request) {
 		expected := ""
 		state := ""
 		tr := naming.Track{
-			Title:        row.Title,
-			Year:         row.Year,
-			Variant:      row.Variant,
-			Codec:        row.Codec,
-			Channels:     row.Channels,
-			LangISO2:     row.LangISO2,
-			EpisodeTitle: row.EpisodeTitle,
-			TMDBID:       row.TMDBID,
-			TVDBID:       row.TVDBID,
-			IMDBID:       row.IMDBID,
+			Title:    row.Title,
+			Year:     row.Year,
+			Variant:  row.Variant,
+			Role:     string(row.TrackRole.Effective()),
+			LangISO2: row.LangISO2,
+			TMDBID:   row.TMDBID,
+			TVDBID:   row.TVDBID,
+			IMDBID:   row.IMDBID,
 		}
 		if row.SeasonNumber != nil {
 			tr.Season = *row.SeasonNumber
@@ -229,7 +235,7 @@ func (s *Service) handleList(w http.ResponseWriter, r *http.Request) {
 
 		proj, failure := vaultpath.Folder(cfg.vaultDir, row.ArrTargetPath, row.ArrMediaFolderPath, cfg.roots)
 		if failure == vaultpath.FailureNone {
-			if rendered, rerr := vaultpath.Expected(tr, row.MediaType, proj, cfg.movie, cfg.episode); rerr == nil {
+			if rendered, rerr := vaultpath.Expected(tr, row.MediaType, proj); rerr == nil {
 				expected = rendered
 			} else {
 				// An unusable stem has no location state of its own: the row
@@ -305,17 +311,10 @@ func (s *Service) handleList(w http.ResponseWriter, r *http.Request) {
 }
 
 // listingConfig reads what the projection needs for the listing and degrades to
-// the shipped defaults when a section is missing or unusable. Unlike the
-// organiser (which refuses an unreadable section), a read-only page must still
-// render on a fresh install whose wizard has not run yet.
-func (s *Service) listingConfig(ctx context.Context) namingConfig {
-	cfg := namingConfig{}
-	if tmpl, err := naming.Parse(settings.DefaultMovieTemplate); err == nil {
-		cfg.movie = tmpl
-	}
-	if tmpl, err := naming.Parse(settings.DefaultEpisodeTemplate); err == nil {
-		cfg.episode = tmpl
-	}
+// no configured vault when a section is missing or unusable. A read-only page
+// must still render on a fresh install whose wizard has not run yet.
+func (s *Service) listingConfig(ctx context.Context) projectionConfig {
+	cfg := projectionConfig{}
 	// Roots come from the mirror's recorded root_folder_path (ADR-0025). A
 	// failed read keeps the page rendering with no roots — every row then
 	// reports outside_media_roots — rather than failing a read-only listing.
@@ -326,17 +325,6 @@ func (s *Service) listingConfig(ctx context.Context) namingConfig {
 	}
 	if s.settings == nil {
 		return cfg
-	}
-	if raw, ok, err := s.settings.Get(ctx, settings.KeyVaultNaming); err == nil && ok {
-		var section settings.VaultNaming
-		if json.Unmarshal(raw, &section) == nil {
-			if tmpl, err := naming.Parse(section.MovieTemplate); err == nil {
-				cfg.movie = tmpl
-			}
-			if tmpl, err := naming.Parse(section.EpisodeTemplate); err == nil {
-				cfg.episode = tmpl
-			}
-		}
 	}
 	if raw, ok, err := s.settings.Get(ctx, settings.KeyStoragePaths); err == nil && ok {
 		var paths settings.StoragePaths

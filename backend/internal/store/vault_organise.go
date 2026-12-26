@@ -72,13 +72,17 @@ type VaultTrackPlanRow struct {
 	ArrMediaFolderPath string
 	EpisodeTitle       string
 	// TMDBID and TVDBID come from vault_media (the row the organiser already
-	// reads); IMDBID comes from the arr mirror, scoped to the media's own kind
-	// (movie rows for a movie, episode rows for a series) and preferring the
-	// mirror row whose tmdb id matches vault_media's, then the highest cache id
-	// as a deterministic tiebreak. It is empty when the mirror has no row.
+	// reads); IMDBID prefers the persisted vault_media.imdb_id (migration 0029),
+	// falling back to the arr mirror scoped to the media's own kind (movie rows
+	// for a movie, episode rows for a series) and preferring the mirror row whose
+	// tmdb id matches vault_media's, then the highest cache id as a deterministic
+	// tiebreak. It is empty when neither has an id.
 	TMDBID int
 	TVDBID int
 	IMDBID string
+	// TrackRole is the stored role (migration 0019). A legacy row reads
+	// archival; only an explicit reference marks a timing-only track.
+	TrackRole TrackRole
 }
 
 // VaultTrackPlanRows returns every archived track in scope, ordered by track id
@@ -109,7 +113,9 @@ func (s *Store) VaultTrackPlanRows(ctx context.Context, mediaType string, ids []
 		       COALESCE(alc.target_file_path, ''), COALESCE(alc.media_folder_path, ''),
 		       COALESCE(m.tmdb_id, 0), COALESCE(m.tvdb_id, 0),
 		       COALESCE(alc.episode_title, ''),
-		       -- The IMDb id is scoped to the row's own kind and its own id pair. The
+		       -- A persisted vault_media.imdb_id wins (migration 0029) so an orphan
+		       -- keeps its [imdb-...] bracket with no mirror row; otherwise the IMDb
+		       -- id is scoped to the row's own kind and its own id pair. The
 		       -- media's type decides which cache rows can own its id (vault_media
 		       -- 'series' is mirrored as 'episode' rows, never 'series'), so a movie
 		       -- never borrows an episode's id. vault_media carries no
@@ -121,7 +127,7 @@ func (s *Store) VaultTrackPlanRows(ctx context.Context, mediaType string, ids []
 		       -- which connection is authoritative from this row.
 		       -- The subquery's media_type CASE maps vault_media's vocabulary onto the
 		       -- mirror's: 'movie' -> 'movie', 'series' -> 'episode'.
-		       COALESCE((
+		       COALESCE(NULLIF(m.imdb_id, ''), (
 		           SELECT c.imdb_id
 		             FROM arr_library_cache c
 		            WHERE c.media_type = CASE m.media_type WHEN 'movie' THEN 'movie' ELSE 'episode' END
@@ -130,7 +136,8 @@ func (s *Store) VaultTrackPlanRows(ctx context.Context, mediaType string, ids []
 		                OR (m.tvdb_id IS NOT NULL AND c.tvdb_id = m.tvdb_id))
 		            ORDER BY CASE WHEN m.tmdb_id IS NOT NULL AND c.tmdb_id = m.tmdb_id THEN 0 ELSE 1 END,
 		                     c.id DESC
-		            LIMIT 1), '') AS imdb_id
+		            LIMIT 1), '') AS imdb_id,
+		       COALESCE(t.track_role, 'archival') AS track_role
 		  FROM audio_tracks t
 		  JOIN vault_media m ON m.id = t.vault_media_id
 		  -- The one mirror row a track's projection may read: same kind, same
@@ -184,7 +191,8 @@ func (s *Store) VaultTrackPlanRows(ctx context.Context, mediaType string, ids []
 		if err := rows.Scan(&row.TrackID, &row.MediaID, &row.MediaType, &row.Title,
 			&row.Year, &season, &episode, &row.Variant, &row.Codec, &row.Channels,
 			&row.LangISO2, &row.FilePath, &row.ArrTargetPath, &row.ArrMediaFolderPath,
-			&row.TMDBID, &row.TVDBID, &row.EpisodeTitle, &row.IMDBID); err != nil {
+			&row.TMDBID, &row.TVDBID, &row.EpisodeTitle, &row.IMDBID,
+			&row.TrackRole); err != nil {
 			return nil, fmt.Errorf("store: scan vault organise plan row: %w", err)
 		}
 		if season.Valid {

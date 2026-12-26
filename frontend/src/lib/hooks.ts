@@ -62,6 +62,12 @@ import {
   type SyncJobsResponse,
   type User,
   type VaultApplyResponse,
+  type VaultImportApplyResponse,
+  type VaultImportApplyRow,
+  type VaultImportOverride,
+  type VaultImportScanResponse,
+  type VaultImportSearchResponse,
+  type VaultImportStatusResponse,
   type VaultLanguageTagApplyResponse,
   type VaultLanguageTagPreviewResponse,
   type VaultOrganiseRunsResponse,
@@ -111,6 +117,10 @@ export const queryKeys = {
   organiseRuns: ['vault', 'organise', 'runs'] as const,
   /** One track's history; under `['vault']` so an apply invalidation covers it. */
   vaultTrackHistory: (id: number) => ['vault', 'tracks', id, 'history'] as const,
+  /** Vault Import readiness (the page and the Library page action read it). */
+  vaultImportStatus: ['vault', 'import', 'status'] as const,
+  /** Mirror-only manual-match search while the picker is open. */
+  vaultImportSearch: (q: string) => ['vault', 'import', 'search', q] as const,
   syncJobs: ['sync', 'jobs'] as const,
   /**
    * One job list, keyed by its status filter. The bare `syncJobs` key stays the
@@ -492,6 +502,70 @@ export function useVaultTrackHistory(
     queryFn: () => api.vaultTrackHistory(id as number),
     enabled: id !== null,
     retry: false,
+  })
+}
+
+/**
+ * Vault Import readiness: whether the enabled arr connection, synced library
+ * mirror and configured vault root are all usable. The Library page action and
+ * the Import media page share this read.
+ */
+export function useVaultImportStatus(): UseQueryResult<VaultImportStatusResponse> {
+  return useQuery({
+    queryKey: queryKeys.vaultImportStatus,
+    queryFn: api.vaultImportStatus,
+    // Always re-check on mount: the operator may just have configured a
+    // connection or synced the library on another page.
+  })
+}
+
+/**
+ * Scans the configured vault root read-only. Overrides carry the operator's
+ * mirror-only manual matches so a re-scan previews the warning/dedup result.
+ */
+export function useVaultImportScan(): UseMutationResult<
+  VaultImportScanResponse,
+  Error,
+  VaultImportOverride[] | void
+> {
+  return useMutation({
+    mutationFn: (overrides) => api.vaultImportScan(overrides ?? []),
+  })
+}
+
+/** Mirror-only title search for the Vault Import manual-match picker. */
+export function useVaultImportSearchTitles(
+  q: string,
+  enabled = true,
+): UseQueryResult<VaultImportSearchResponse> {
+  const query = q.trim()
+  return useQuery({
+    queryKey: queryKeys.vaultImportSearch(query),
+    queryFn: () => api.vaultImportSearchTitles(query),
+    enabled,
+    staleTime: 30_000,
+  })
+}
+
+/**
+ * Rebuilds the catalogue for the selected rows, one transaction per file. A
+ * success (or partial failure) makes the vault listing, sets and history stale;
+ * an error can still have been a partial apply, so both outcomes invalidate the
+ * same vault keys instead of leaving Library showing the pre-import catalogue.
+ */
+export function useVaultImportApply(): UseMutationResult<
+  VaultImportApplyResponse,
+  Error,
+  VaultImportApplyRow[]
+> {
+  const client = useQueryClient()
+  const invalidate = () => {
+    void client.invalidateQueries({ queryKey: queryKeys.vault })
+  }
+  return useMutation({
+    mutationFn: (rows) => api.vaultImportApply(rows),
+    onSuccess: invalidate,
+    onError: invalidate,
   })
 }
 

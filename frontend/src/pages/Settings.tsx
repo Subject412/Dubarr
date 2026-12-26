@@ -15,7 +15,6 @@ import type {
   SyncStrategy,
   TagSourceMode,
   TargetTagFilter,
-  VaultNaming,
   VaultOptions,
   WatchOptions,
 } from '../lib/api'
@@ -67,7 +66,6 @@ import { SettingsSearch } from '../components/SettingsSearch'
 import { StrategyEditor } from '../components/StrategyEditor'
 import { TranscodeRulesEditor } from '../components/TranscodeRulesEditor'
 import { UnsavedChangesGuard } from '../components/UnsavedChangesGuard'
-import { VaultNamingSettings } from '../components/VaultNamingSettings'
 import { LanguageTagBackfillDialog } from '../components/vault/LanguageTagBackfillDialog'
 import { ReferenceCompressionDialog } from '../components/vault/ReferenceCompressionDialog'
 import {
@@ -880,21 +878,6 @@ export function SettingsPage() {
                   />
                 </div>
               </>
-            )}
-          </Section>
-        )
-
-      case 'vault.naming':
-        return (
-          <Section<VaultNaming>
-            sectionKey="vault.naming"
-            value={(data['vault.naming'] as VaultNaming) ?? DEFAULTS['vault.naming']}
-            save={save}
-            {...dirtyProps}
-            errorInBody
-          >
-            {(draft, update, error) => (
-              <VaultNamingSettings value={draft} onChange={update} error={error} />
             )}
           </Section>
         )

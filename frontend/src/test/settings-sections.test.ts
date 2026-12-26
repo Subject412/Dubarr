@@ -18,7 +18,7 @@ import {
 const GROUP_TABLE = [
   ['general', 'General', ['general']],
   ['storage', 'Storage & paths', ['storage.paths']],
-  ['vault', 'Vault & languages', ['vault.naming', 'vault.options', 'languages.policy']],
+  ['vault', 'Vault & languages', ['vault.options', 'languages.policy']],
   [
     'sync',
     'Sync & mux',
@@ -53,12 +53,12 @@ describe('settings groups (#338)', () => {
     expect(settingsSectionsInGroup(key).map((section) => section.key)).toEqual(keys)
   })
 
-  it('assigns each of the 14 cards to exactly one group', () => {
+  it('assigns each of the 13 cards to exactly one group', () => {
     const grouped = SETTINGS_GROUPS.flatMap((group) =>
       settingsSectionsInGroup(group.key).map((section) => section.key),
     )
-    expect(grouped).toHaveLength(14)
-    expect(new Set(grouped).size).toBe(14)
+    expect(grouped).toHaveLength(13)
+    expect(new Set(grouped).size).toBe(13)
     // Group-contiguous: flattening the groups reproduces the registry order.
     expect(grouped).toEqual(SETTINGS_SECTIONS.map((section) => section.key))
     for (const section of SETTINGS_SECTIONS) {
@@ -74,8 +74,8 @@ describe('settings groups (#338)', () => {
  * alias map has to absorb the old link and both options forms' keys.
  */
 describe('settings sections (0.9)', () => {
-  it('renders 14 cards and no shared *arr options card', () => {
-    expect(SETTINGS_SECTIONS).toHaveLength(14)
+  it('renders 13 cards and no shared *arr options card', () => {
+    expect(SETTINGS_SECTIONS).toHaveLength(13)
     expect(SETTINGS_SECTIONS.map((section) => section.key)).not.toContain('arr.options')
     expect(SETTINGS_SECTIONS.map((section) => section.title)).not.toContain('*arr options')
   })

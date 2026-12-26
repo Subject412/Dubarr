@@ -43,8 +43,7 @@ What 0.x does **not** promise:
   layout may change between minor releases.
 - **Windows.** Not supported and not built: no Windows archive is published and
   nothing is tested there (ADR-0016).
-- **Automatic vault reorganisation.** Vault organising (ADR-0022) ships, but never automatically: a template change moves nothing, and a move happens
-  only when an operator previews a plan and applies it. That gating is a
+- **Automatic vault reorganisation.** Vault organising (ADR-0022) ships, but never automatically: the filename contract is fixed (ADR-0036), and a move happens only when an operator previews a plan and applies it. That gating is a
   guarantee, not a convenience — the plan is previewed, preflighted (no swaps,
   nothing outside the vault, nothing cross-device, nothing occupied), applied in
   three phases with the renames undone in reverse on the first error, and

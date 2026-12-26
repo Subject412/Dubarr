@@ -1,4 +1,5 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
 import {
   ApiError,
   type VaultPlanFile,
@@ -9,9 +10,11 @@ import {
   useOrganiseApply,
   useOrganisePreview,
   useVault,
+  useVaultImportStatus,
   useVaultSetAnomalies,
   useVaultSets,
 } from '../lib/hooks'
+import { importLinkFor } from '../lib/vault-import'
 import { OrganiseAttentionAlert } from '../components/history/OrganiseRuns'
 import { Alert, Badge, Button, Card, EmptyState, PageHeader, Spinner } from '../components/ui'
 import { ConfirmDialog } from '../components/ConfirmDialog'
@@ -98,13 +101,17 @@ function rowOutcome(file: VaultPlanFile): {
       }
   }
   if (!file.changed) {
-    return { label: 'will not move', tone: 'neutral', detail: 'Already matches the pattern.' }
+    return {
+      label: 'will not move',
+      tone: 'neutral',
+      detail: 'Already matches the fixed filename contract.',
+    }
   }
   if (file.reason === 'folder_and_stem') {
     return {
       label: 'will move',
       tone: 'accent',
-      detail: 'The arr folder and the naming pattern both change the path.',
+      detail: 'The arr folder and the fixed filename contract both change the path.',
     }
   }
   if (file.reason === 'folder_moved') {
@@ -114,7 +121,11 @@ function rowOutcome(file: VaultPlanFile): {
       detail: 'The arr folder moved; the file name stays the same.',
     }
   }
-  return { label: 'will move', tone: 'accent', detail: 'The name comes from your pattern.' }
+  return {
+    label: 'will move',
+    tone: 'accent',
+    detail: 'The name comes from the fixed filename contract.',
+  }
 }
 
 /** One planned rename row: now, after, and what happens. */
@@ -204,7 +215,7 @@ function describeFailure(error: unknown): Failure {
       }
     case 'path_cycle':
       return {
-        message: 'The new names would swap two files. Nothing was changed — adjust the pattern.',
+        message: 'The new names would swap two files. Nothing was changed.',
         paths,
         needsAttention: false,
       }
@@ -221,10 +232,9 @@ function describeFailure(error: unknown): Failure {
         paths,
         needsAttention: false,
       }
-    case 'invalid_template':
     case 'name_invalid':
       return {
-        message: `The naming pattern cannot produce these names. Fix it in Settings → Vault naming, then preview again.${
+        message: `The fixed filename contract cannot name these tracks (for example a missing TMDB or TVDB id). Fix the library match, then preview again.${
           message ? ` (${message})` : ''
         }`,
         paths,
@@ -293,6 +303,7 @@ function SetConflictRow({ conflict }: { conflict: VaultSetConflictItem }) {
 }
 
 export function VaultPage() {
+  const navigate = useNavigate()
   const vault = useVault()
   const preview = useOrganisePreview()
   const apply = useOrganiseApply()
@@ -301,6 +312,9 @@ export function VaultPage() {
   // drops the set detail instead of taking the page down with it.
   const vaultSets = useVaultSets()
   const anomalies = useVaultSetAnomalies()
+  // Vault Import readiness gates the toolbar and empty-state entry points.
+  const importStatus = useVaultImportStatus()
+  const importReady = importStatus.data?.ready === true
 
   const [plan, setPlan] = useState<VaultPlanResponse | null>(null)
   const [previewFailure, setPreviewFailure] = useState<Failure | null>(null)
@@ -408,7 +422,7 @@ export function VaultPage() {
         setConfirming(false)
         setApplyFailure(null)
         const unchanged =
-          result.unchanged > 0 ? ` ${countFiles(result.unchanged)} already matched the pattern.` : ''
+          result.unchanged > 0 ? ` ${countFiles(result.unchanged)} already matched the fixed filename contract.` : ''
         setDone(
           result.renamed > 0
             ? `Done: ${countFiles(result.renamed)} moved.${unchanged}`
@@ -495,24 +509,71 @@ export function VaultPage() {
           tone: items.length > 0 ? 'accent' : 'neutral',
         }}
         primaryAction={
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => void refreshVault()}
-            disabled={refreshing}
-          >
-            {refreshing ? 'Refreshing…' : 'Refresh'}
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => void refreshVault()}
+              disabled={refreshing}
+            >
+              {refreshing ? 'Refreshing…' : 'Refresh'}
+            </Button>
+            <span data-testid="vault-import-toolbar-action" className="inline-flex">
+              <Button
+                size="sm"
+                onClick={() => navigate('/vault/import')}
+                disabled={!importReady}
+              >
+                Import media
+              </Button>
+            </span>
+          </div>
         }
         menu={{ label: 'More vault actions', items: menuItems }}
       />
+
+      {importStatus.isError && (
+        <div data-testid="vault-import-unavailable" className="mb-4">
+          <Alert tone="warning">
+            Could not check Vault Import readiness: {importStatus.error.message}
+          </Alert>
+        </div>
+      )}
+      {importStatus.data && !importStatus.data.ready && (
+        <div data-testid="vault-import-unavailable" className="mb-4">
+          <Alert tone="warning">
+            <p className="font-medium">Vault Import is not ready yet.</p>
+            <ul className="mt-1 space-y-1">
+              {importStatus.data.reasons.map((reason) => {
+                const link = importLinkFor(reason.link)
+                return (
+                  <li key={reason.code}>
+                    {reason.message}
+                    {link && (
+                      <>
+                        {' '}
+                        <Link
+                          to={link.to}
+                          className="font-medium text-accent-400 hover:text-accent-300"
+                        >
+                          {link.label}
+                        </Link>
+                      </>
+                    )}
+                  </li>
+                )
+              })}
+            </ul>
+          </Alert>
+        </div>
+      )}
 
       <OrganiseAttentionAlert />
 
       {organiseOpen && (
         <Card
           title="Reorganise the vault"
-          description="Preview the names your patterns in Settings → Vault naming would give every track, then apply the whole plan at once. A preview writes nothing; an apply either moves every file or none."
+          description="Preview the names the fixed Audio Vault filename contract gives every track, then apply the whole plan at once. A preview writes nothing; an apply either moves every file or none."
           actions={
             <Button
               type="button"
@@ -634,8 +695,8 @@ export function VaultPage() {
                           {conflict.destination}
                         </p>
                         <p className="text-xs text-zinc-400">
-                          Tracks {conflict.track_ids.join(', ')} — adjust the pattern in Settings →
-                          Vault naming, then preview again.
+                          Tracks {conflict.track_ids.join(', ')} — the fixed filename contract maps
+                          these tracks to this name. Resolve the duplicate, then preview again.
                         </p>
                       </li>
                     ))}
@@ -779,7 +840,12 @@ export function VaultPage() {
           <EmptyState
             testId="vault-empty"
             title="Vault is empty"
-            hint="The vault fills as approvals complete: approved sources are extracted and archived here as write-once tracks."
+            hint="The vault fills as approvals complete: approved sources are extracted and archived here as write-once tracks. Already have archived .mka files? Use Vault Import to rebuild the catalogue from the configured vault folder."
+            action={
+              <Button size="sm" onClick={() => navigate('/vault/import')} disabled={!importReady}>
+                Import media
+              </Button>
+            }
           />
         </div>
       )}

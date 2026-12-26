@@ -14,7 +14,7 @@ Dubarr owns one library, the Audio Vault. It keeps a read-only mirror of your Ra
 - Archives the chosen audio track from a source release.
 - Measures the offset across the whole film, and shows where the dub drifts or was cut.
 - Muxes into the target without re-encoding the video, validates the result with `ffprobe`, then publishes it by atomic rename.
-- Organises the vault with arr-style templates; a preview lists every move before anything is applied.
+- Organises the vault under a fixed filename contract; a preview lists every move before anything is applied.
 - Curates the vault: remove a track to Trash, or replace it with better audio.
 
 The vault is write-once against the pipeline. A job copies out to a temp folder and verifies SHA-256; only archiving and explicit operator actions write to the vault, and removed or replaced tracks go through Trash.

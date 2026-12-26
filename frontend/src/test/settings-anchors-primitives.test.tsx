@@ -5,7 +5,6 @@ import { NumberField } from '../components/SettingsSection'
 import { PathField } from '../components/PathPicker'
 import { StrategyEditor } from '../components/StrategyEditor'
 import { TranscodeRulesEditor } from '../components/TranscodeRulesEditor'
-import { VaultNamingSettings } from '../components/VaultNamingSettings'
 import { Field, StringListEditor, Toggle } from '../components/ui'
 import { settingsFieldTargetId } from '../lib/settings-search'
 import { jsonResponse, libraryRootsResponse, renderWithProviders } from '../test/helpers'
@@ -120,27 +119,6 @@ describe('settings search anchors on shared primitives', () => {
 })
 
 describe('settings search anchors on hand-written cards', () => {
-  it('renders VaultNamingSettings anchors from the shared helper', () => {
-    render(
-      <VaultNamingSettings
-        value={{
-          movie_template: '{Title} ({Year})',
-          episode_template: '{Title} - S{Season:00}E{Episode:00}',
-        }}
-        onChange={() => {}}
-      />,
-    )
-
-    for (const id of ['vault.naming.preset', 'vault.naming.movie_template', 'vault.naming.episode_template']) {
-      expect(document.getElementById(settingsFieldTargetId(id))).not.toBeNull()
-    }
-    expect(
-      document
-        .getElementById(settingsFieldTargetId('vault.naming.preset'))
-        ?.contains(screen.getByLabelText('Naming style')),
-    ).toBe(true)
-  })
-
   it('renders StrategyEditor anchors for preset, techniques and piecewise', () => {
     render(
       <StrategyEditor

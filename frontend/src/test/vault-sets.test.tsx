@@ -121,6 +121,9 @@ function vaultFetch(
 ) {
   return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
+    if (url.endsWith('/api/vault/import/status') && isMethod(init, 'GET')) {
+      return jsonResponse({ ready: true, vault_root: '/vault', reasons: [] })
+    }
     if (url.endsWith('/api/vault/organise/runs') && isMethod(init, 'GET')) {
       return jsonResponse({ items: [] })
     }

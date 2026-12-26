@@ -31,7 +31,7 @@ The historical `group_uuid` term for the tracks extracted from one source file. 
 _Avoid_: using it as the replacement unit
 
 **Vault Set**:
-All tracks extracted from one source file, as one lifecycle unit: one source, one group, one state. A set is replaced as a whole — supplied members move to the new set, unsupplied members are retired to the Vault Trash — and at most one member exists per media, season, episode, language and variant across every set. The database key is `set_id`; `group_uuid` remains the ingest provenance (ADR-0028).
+All tracks extracted from one source file, as one lifecycle unit: one source, one group, one state. A set is replaced as a whole — supplied members move to the new set, unsupplied members are retired to the Vault Trash — and at most one member exists per media, season, episode, language and variant across every set. The database key is `set_id`; `group_uuid` remains the ingest provenance (ADR-0028). A **Vault Import** rebuild creates one active single-member set per imported file (ADR-0036).
 _Avoid_: source group (that is the historical `group_uuid` term), batch
 
 **Watch Folder**:
@@ -43,12 +43,20 @@ The scratch space named by `work_dir` where every job operates on verified copie
 _Avoid_: work area, workspace, staging, scratch dir
 
 **Organise Plan**:
-A previewed list of moves inside the Audio Vault — one row per track, with the source and destination path — produced from the naming templates. It writes nothing; a plan with any conflict has no id, so it cannot be applied.
+A previewed list of moves inside the Audio Vault — one row per track, with the source and destination path — produced from the fixed vault filename contract. It writes nothing; a plan with any conflict has no id, so it cannot be applied.
 _Avoid_: rename batch, move job
 
 **Organise Run**:
 The record of one applied (or attempted) organise plan: how many tracks moved, and whether it completed, was rolled back, or **needs attention** — meaning a file moved but the database could not be updated to match and the listed paths must be checked by hand.
 _Avoid_: migration, reorg log
+
+**Vault Filename**:
+The fixed, non-configurable name of a vault file: `<Title> (<Year>) [tmdb-<TMDBID>] [imdb-<IMDBID>] [<Variant>] [<Role>].<lang>.mka` for a movie and `<Title> - S<Season:00>E<Episode:00> [tvdb-<TVDBID>] [imdb-<IMDBID>] [<Variant>] [<Role>].<lang>.mka` for an episode. Each id has its own bracket, `[imdb-…]` and `(Year)` are omitted when unknown, `[Variant]` (including `[Standard]`) and `[Role]` (`[Archival]`/`[Reference]`) are always present, the episode title uses the series title, and the folder stays the arr projection. Missing primary id is a hard error; the parser accepts canonical names only (byte-exact round trip). It exists so the catalogue can be rebuilt from disk (ADR-0036; supersedes ADR-0022's template clauses).
+_Avoid_: naming template, filename pattern
+
+**Vault Import**:
+The Library-page flow (heading **Import media**, route `/vault/import`) that scans the configured vault root for canonical `.mka` files, matches them by primary id to the Mirror Library, presents a selectable preview with mirror-only manual match, and rebuilds `vault_media` / `vault_sets` / `audio_tracks` per imported file. It requires a configured media manager with a populated mirror, never renames or writes a file, and is distinct from **Library Import** (the source queue) (ADR-0036).
+_Avoid_: library import (that is the source queue), rebuild job
 
 **Copy-on-Work**:
 The contract that every sync, preview, tempo adjustment and mux first copies the needed vault tracks into the temp folder and verifies their checksums before any processing.
@@ -339,7 +347,7 @@ Replacing a Vault Set's audio with a better source while keeping each supplied m
 _Avoid_: upgrade (ambiguous — say what is upgraded), overwrite
 
 **Vault Reorganisation**:
-Applying the vault naming scheme to files already archived — a previewed plan of source-to-destination moves, applied only on approval. A template change moves nothing; the plan is preflighted (no swaps, nothing outside the vault, nothing cross-device, nothing occupied) and applied in three phases with renames undone in reverse on the first error, or reconciled with a needs_attention run if a rollback fails (ADR-0022). No file is deleted or rewritten.
+Applying the fixed vault filename contract to files already archived — a previewed plan of source-to-destination moves, applied only on approval. Nothing renames automatically on upgrade; the plan is preflighted (no swaps, nothing outside the vault, nothing cross-device, nothing occupied) and applied in three phases with renames undone in reverse on the first error, or reconciled with a needs_attention run if a rollback fails (ADR-0022, ADR-0036). No file is deleted or rewritten.
 _Avoid_: rename job, cleanup
 
 **Pipeline Tag**:

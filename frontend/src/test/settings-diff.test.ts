@@ -265,14 +265,14 @@ describe('settingsChangeGroups', () => {
 
   it('renders not-set on the missing side of added and removed fields', () => {
     const groups = settingsChangeGroups([
-      report('vault.naming', [
-        { path: 'movie_template', kind: 'removed', before: '{title}', after: undefined },
-        { path: 'episode_template', kind: 'added', before: undefined, after: '{title}' },
+      report('storage.paths', [
+        { path: 'watch_dir', kind: 'removed', before: '/old/watch', after: undefined },
+        { path: 'output_dir', kind: 'added', before: undefined, after: '/new/output' },
       ]),
     ])
     expect(groups[0].rows).toEqual([
-      { label: 'Movie file name', before: '{title}', after: 'not set' },
-      { label: 'Episode file name', before: 'not set', after: '{title}' },
+      { label: 'Watch folder', before: '/old/watch', after: 'not set' },
+      { label: 'Mux output folder', before: 'not set', after: '/new/output' },
     ])
   })
 })

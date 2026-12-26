@@ -88,6 +88,9 @@ function mockVault(items: VaultItem[] = ITEMS) {
     'fetch',
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
+      if (url.endsWith('/api/vault/import/status') && isMethod(init, 'GET')) {
+        return jsonResponse({ ready: true, vault_root: '/vault', reasons: [] })
+      }
       if (url.endsWith('/api/vault') && isMethod(init, 'GET')) {
         return jsonResponse({ items, needs_organise: 1, no_arr_target: 1, outside_media_roots: 0 })
       }

@@ -14,6 +14,7 @@ import { SyncPage } from '../pages/Sync'
 import { SystemPage } from '../pages/System'
 import { TokensPage } from '../pages/Tokens'
 import { VaultPage } from '../pages/Vault'
+import { VaultImportPage } from '../pages/VaultImport'
 import { RadarrPage } from '../pages/library/Radarr'
 import { RadarrDetailPage } from '../pages/library/RadarrDetail'
 import { SonarrPage } from '../pages/library/Sonarr'
@@ -71,6 +72,9 @@ function mockPageApi() {
     if (url.includes('/api/auth/tokens')) return jsonResponse({ tokens: [] })
     if (url.includes('/api/logs')) return jsonResponse({ entries: [] })
     if (url.includes('/api/languages')) return jsonResponse({ languages: [] })
+    if (url.endsWith('/api/vault/import/status')) {
+      return jsonResponse({ ready: true, vault_root: '/vault', reasons: [] })
+    }
     return jsonResponse({ error: 'not found' }, 404)
   })
   vi.stubGlobal('fetch', fetchMock)
@@ -218,6 +222,7 @@ const authenticatedPages = [
   { name: 'Library Import', route: '/library-import', element: <LibraryImportPage /> },
   { name: 'Mux Queue', route: '/mux', element: <MuxQueuePage /> },
   { name: 'Vault', route: '/vault', element: <VaultPage /> },
+  { name: 'Vault Import', route: '/vault/import', element: <VaultImportPage /> },
   { name: 'System', route: '/system', element: <SystemPage /> },
   { name: 'History', route: '/history', element: <HistoryPage /> },
   { name: 'Logs', route: '/logs', element: <LogsPage /> },

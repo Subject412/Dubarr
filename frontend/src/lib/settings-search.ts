@@ -75,17 +75,6 @@ const SECTION_KEYWORDS: Record<CardSectionKey, readonly string[]> = {
     'folders',
     'filesystem',
   ],
-  'vault.naming': [
-    'vault',
-    'naming',
-    'file name',
-    'template',
-    'rename',
-    'movie',
-    'episode',
-    'organization',
-    'arr style',
-  ],
   'vault.options': [
     'vault',
     'options',
@@ -264,24 +253,6 @@ const FIELD_ENTRIES: readonly SettingsSearchFieldSeed[] = [
   },
 
   // Vault & languages
-  {
-    id: 'vault.naming.preset',
-    label: 'Naming style',
-    section: 'vault.naming',
-    keywords: ['preset', 'arr style', 'title and year', 'full', 'template', 'naming'],
-  },
-  {
-    id: 'vault.naming.movie_template',
-    label: 'Movie file name',
-    section: 'vault.naming',
-    keywords: ['pattern', 'tokens', 'rename', 'movie', 'template', 'file name'],
-  },
-  {
-    id: 'vault.naming.episode_template',
-    label: 'Episode file name',
-    section: 'vault.naming',
-    keywords: ['pattern', 'tokens', 'season', 'episode', 'rename', 'template', 'file name'],
-  },
   {
     id: 'vault.options.compress_references',
     label: 'Compress reference-only tracks',

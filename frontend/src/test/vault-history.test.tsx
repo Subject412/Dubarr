@@ -79,6 +79,9 @@ function mockHistory(answer: (call: number) => HistoryAnswer) {
   let calls = 0
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
+    if (url.endsWith('/api/vault/import/status') && isMethod(init, 'GET')) {
+      return jsonResponse({ ready: true, vault_root: '/vault', reasons: [] })
+    }
     if (url.includes('/api/vault/tracks/7/history') && isMethod(init, 'GET')) {
       calls += 1
       return answer(calls)

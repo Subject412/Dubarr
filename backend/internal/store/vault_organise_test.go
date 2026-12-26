@@ -1000,3 +1000,75 @@ func TestEpisodeTitleForCacheRowAnswersEmptyWithoutARow(t *testing.T) {
 		t.Fatalf("batch titles = %v, want none for absent rows", titles)
 	}
 }
+
+// TestPlanRowCarriesPersistedIMDBAndTrackRole pins the Organise plan read:
+// vault_media.imdb_id is preferred over the mirror (and survives with no
+// mirror row at all), and the row carries the track's stored role.
+func TestPlanRowCarriesPersistedIMDBAndTrackRole(t *testing.T) {
+	f := seedOrganiseFixture(t)
+	ctx := context.Background()
+
+	addTrack := func(media VaultMediaRecord, role TrackRole, path string) int64 {
+		t.Helper()
+		mediaID, err := f.store.EnsureVaultMedia(ctx, media)
+		if err != nil {
+			t.Fatalf("EnsureVaultMedia(%s): %v", media.Title, err)
+		}
+		trackID, err := f.store.RecordVaultTrack(ctx, VaultTrackRecord{
+			VaultMediaID: mediaID, GroupUUID: "g-" + path, LangISO2: "pl",
+			Variant: "dubbing", FilePath: path, SHA256: "sha-" + path,
+			Codec: "eac3", Channels: "2.0", ChannelCount: 2, TrackRole: role,
+		})
+		if err != nil {
+			t.Fatalf("RecordVaultTrack(%s): %v", path, err)
+		}
+		return trackID
+	}
+
+	orphanTrack := addTrack(VaultMediaRecord{
+		MediaType: "movie", Title: "Orphan", TMDBID: 801, IMDBID: "ttORPHAN801",
+		FolderPath: "/vault/Orphan",
+	}, TrackRoleArchival, "/vault/Orphan/orphan.pl.mka")
+	refTrack := addTrack(VaultMediaRecord{
+		MediaType: "movie", Title: "Reference", TMDBID: 802, IMDBID: "ttREF802",
+		FolderPath: "/vault/Reference",
+	}, TrackRoleReference, "/vault/Reference/ref.pl.mka")
+	storedTrack := addTrack(VaultMediaRecord{
+		MediaType: "movie", Title: "Stored", TMDBID: 803, IMDBID: "ttSTORED803",
+		FolderPath: "/vault/Stored",
+	}, TrackRoleArchival, "/vault/Stored/stored.pl.mka")
+
+	if _, err := f.store.DB.ExecContext(ctx,
+		`INSERT INTO arr_library_cache
+		 (arr_instance_id, media_type, external_item_id, tmdb_id, imdb_id, title,
+		  year, eligibility_status)
+		 VALUES (?, 'movie', 803, 803, 'ttMIRROR803', 'Stored', 2001, 'eligible')`,
+		f.instanceID); err != nil {
+		t.Fatalf("insert movie mirror row: %v", err)
+	}
+
+	rows, err := f.store.VaultTrackPlanRows(ctx, "movie", []int64{orphanTrack, refTrack, storedTrack})
+	if err != nil {
+		t.Fatalf("VaultTrackPlanRows: %v", err)
+	}
+	byID := map[int64]VaultTrackPlanRow{}
+	for _, row := range rows {
+		byID[row.TrackID] = row
+	}
+
+	orphan := byID[orphanTrack]
+	if orphan.IMDBID != "ttORPHAN801" {
+		t.Errorf("orphan imdb id = %q, want ttORPHAN801", orphan.IMDBID)
+	}
+	if orphan.TrackRole != TrackRoleArchival {
+		t.Errorf("orphan track role = %q, want %q", orphan.TrackRole, TrackRoleArchival)
+	}
+	ref := byID[refTrack]
+	if ref.TrackRole != TrackRoleReference {
+		t.Errorf("reference track role = %q, want %q", ref.TrackRole, TrackRoleReference)
+	}
+	stored := byID[storedTrack]
+	if stored.IMDBID != "ttSTORED803" {
+		t.Errorf("stored imdb id = %q, want ttSTORED803 (persisted wins over mirror)", stored.IMDBID)
+	}
+}

@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/Subject412/dubarr/backend/internal/analyze"
-	"github.com/Subject412/dubarr/backend/internal/naming"
 	"github.com/Subject412/dubarr/backend/internal/store"
 	"github.com/Subject412/dubarr/backend/internal/syncband"
 )
@@ -4297,283 +4296,37 @@ func TestSyncStrategyPiecewiseRangesRejected(t *testing.T) {
 	}
 }
 
-// TestVaultNamingDefaultsRenderTheDocumentedPaths pins the seeded patterns and
-// the fact that the retired season folder is gone from the shipped defaults.
-func TestVaultNamingDefaultsRenderTheDocumentedPaths(t *testing.T) {
+// TestVaultNamingIsNotASetting covers the retirement of vault.naming: the key
+// is not in the registry or the defaults, and every write or read carrying it
+// is refused as an unknown key (migration 0029 deletes any stored row).
+func TestVaultNamingIsNotASetting(t *testing.T) {
 	ctx := context.Background()
-	s := openStore(t)
-	if err := s.Seed(ctx, t.TempDir()); err != nil {
-		t.Fatalf("Seed: %v", err)
+	const key = "vault.naming"
+	if isKnownKey(key) {
+		t.Errorf("isKnownKey(%q) = true, want false: the key is retired", key)
 	}
-	raw, ok, err := s.Get(ctx, KeyVaultNaming)
-	if err != nil || !ok {
-		t.Fatalf("Get(%s) = (ok=%v, err=%v)", KeyVaultNaming, ok, err)
-	}
-	section := decode[VaultNaming](t, raw)
-	if section.MovieTemplate != DefaultMovieTemplate ||
-		section.EpisodeTemplate != DefaultEpisodeTemplate {
-		t.Fatalf("seeded section = %+v", section)
-	}
-	if strings.Contains(strings.ToLower(string(raw)), "season_folder") {
-		t.Fatalf("seeded section still carries season_folder: %s", raw)
-	}
-
-	movieTmpl, err := naming.Parse(section.MovieTemplate)
-	if err != nil {
-		t.Fatalf("Parse(movie_template): %v", err)
-	}
-	movie := naming.Track{
-		Title: "Spirited Away", Year: 2001, Variant: "dubbing", Codec: "eac3",
-		Channels: "5.1", LangISO2: "pl",
-	}
-	stem, err := movieTmpl.Render(movie)
-	if err != nil {
-		t.Fatalf("render movie: %v", err)
-	}
-	moviePath := naming.VaultPath("/vault/Spirited Away (2001)", movie, stem)
-	if want := "/vault/Spirited Away (2001)/Spirited Away (2001) [Dubbing EAC3 5.1].pl.mka"; moviePath != want {
-		t.Fatalf("movie path = %q, want %q", moviePath, want)
-	}
-
-	episodeTmpl, err := naming.Parse(section.EpisodeTemplate)
-	if err != nil {
-		t.Fatalf("Parse(episode_template): %v", err)
-	}
-	episode := naming.Track{
-		Title: "The Office", Year: 2005, Season: 2, Episode: 3,
-		EpisodeTitle: "Office Olympics", Variant: "lektor", Codec: "eac3",
-		Channels: "2.0", LangISO2: "pl",
-	}
-	stem, err = episodeTmpl.Render(episode)
-	if err != nil {
-		t.Fatalf("render episode: %v", err)
-	}
-	// The folder comes from the arr library, so the naming template
-	// only supplies the stem even for an episode.
-	episodePath := naming.VaultPath("/vault/The Office (2005)", episode, stem)
-	want := "/vault/The Office (2005)/The Office - S02E03 - Office Olympics [Lektor EAC3 2.0].pl.mka"
-	if episodePath != want {
-		t.Fatalf("episode path = %q, want %q", episodePath, want)
-	}
-}
-
-// TestVaultNamingDefaultsOmitRetiredSeasonFolder covers the first half of the
-// retirement: a fresh install has no season_folder key anywhere.
-func TestVaultNamingDefaultsOmitRetiredSeasonFolder(t *testing.T) {
-	blob, err := json.Marshal(Defaults(t.TempDir())[KeyVaultNaming])
-	if err != nil {
-		t.Fatalf("marshal defaults: %v", err)
-	}
-	if strings.Contains(strings.ToLower(string(blob)), "season_folder") {
-		t.Fatalf("defaults still carry season_folder: %s", blob)
-	}
-}
-
-// TestVaultNamingRejectsLanguageTemplate is acceptance criterion 2: the settings
-// write is the gate that refuses {Language}, at the same place every other
-// invalid section is refused, and the stored row is untouched.
-func TestVaultNamingRejectsLanguageTemplate(t *testing.T) {
-	ctx := context.Background()
-	s := openStore(t)
-	if err := s.Seed(ctx, t.TempDir()); err != nil {
-		t.Fatalf("Seed: %v", err)
-	}
-	before, _, err := s.Get(ctx, KeyVaultNaming)
-	if err != nil {
-		t.Fatalf("Get: %v", err)
-	}
-
-	bad := `{"movie_template":"{Title} ({Year}) {Language}","episode_template":"` +
-		DefaultEpisodeTemplate + `"}`
-	err = s.Set(ctx, KeyVaultNaming, json.RawMessage(bad))
-	if err == nil {
-		t.Fatal("a {Language} pattern was accepted")
-	}
-	if !errors.Is(err, ErrInvalidValue) {
-		t.Fatalf("error = %v, want ErrInvalidValue", err)
-	}
-	if !strings.Contains(err.Error(), KeyVaultNaming) || !strings.Contains(err.Error(), "{Language}") {
-		t.Fatalf("error = %v, want it to name the section and the token", err)
-	}
-
-	after, _, err := s.Get(ctx, KeyVaultNaming)
-	if err != nil {
-		t.Fatalf("Get after refusal: %v", err)
-	}
-	if !bytes.Equal(before, after) {
-		t.Fatalf("stored section changed to %s after a refused write", after)
-	}
-}
-
-// TestVaultNamingRejectsPathTemplate pins the narrowed rule at the settings
-// write gate: a pattern whose text is a path shape is refused with the section
-// and field named, and the stored row is untouched. A separator is refused
-// anywhere; only a *whole-template* "." / ".." is a path shape, so literal
-// punctuation such as "{Title}..{Year}" still saves.
-func TestVaultNamingRejectsPathTemplate(t *testing.T) {
-	ctx := context.Background()
-	s := openStore(t)
-	if err := s.Seed(ctx, t.TempDir()); err != nil {
-		t.Fatalf("Seed: %v", err)
-	}
-	before, _, err := s.Get(ctx, KeyVaultNaming)
-	if err != nil {
-		t.Fatalf("Get: %v", err)
-	}
-
-	for _, field := range []string{"movie_template", "episode_template"} {
-		for _, shape := range []string{
-			"{Title}/../../etc/x",
-			`{Title}\x`,
-			"/absolute/{Title}",
-			`\\server\share\{Title}`,
-			`C:\{Title}`,
-			"..",
-			".",
-		} {
-			t.Run(field+"/"+shape, func(t *testing.T) {
-				section := VaultNaming{
-					MovieTemplate:   DefaultMovieTemplate,
-					EpisodeTemplate: DefaultEpisodeTemplate,
-				}
-				if field == "movie_template" {
-					section.MovieTemplate = shape
-				} else {
-					section.EpisodeTemplate = shape
-				}
-				raw, err := json.Marshal(section)
-				if err != nil {
-					t.Fatalf("marshal: %v", err)
-				}
-				err = s.Set(ctx, KeyVaultNaming, raw)
-				if err == nil {
-					t.Fatalf("Set(%s=%q) = nil, want a refusal", field, shape)
-				}
-				if !errors.Is(err, ErrInvalidValue) {
-					t.Fatalf("error = %v, want ErrInvalidValue", err)
-				}
-				for _, want := range []string{KeyVaultNaming, field, "file name, not a path"} {
-					if !strings.Contains(err.Error(), want) {
-						t.Fatalf("error = %v, want it to contain %q", err, want)
-					}
-				}
-			})
+	for _, k := range KnownKeys() {
+		if k == key {
+			t.Errorf("KnownKeys still lists %q", key)
 		}
 	}
-
-	// A refusal leaves the stored section byte-for-byte untouched.
-	after, _, err := s.Get(ctx, KeyVaultNaming)
-	if err != nil {
-		t.Fatalf("Get after refusals: %v", err)
-	}
-	if !bytes.Equal(before, after) {
-		t.Fatalf("stored section changed to %s after a refused write", after)
+	if _, ok := Defaults("")[key]; ok {
+		t.Errorf("Defaults still carries %q", key)
 	}
 
-	// Literal dot punctuation is not a path component and still saves.
-	for _, field := range []string{"movie_template", "episode_template"} {
-		for _, good := range []string{"{Title}..{Year}", "{Title}..."} {
-			section := VaultNaming{
-				MovieTemplate:   DefaultMovieTemplate,
-				EpisodeTemplate: DefaultEpisodeTemplate,
-			}
-			if field == "movie_template" {
-				section.MovieTemplate = good
-			} else {
-				section.EpisodeTemplate = good
-			}
-			raw, err := json.Marshal(section)
-			if err != nil {
-				t.Fatalf("marshal: %v", err)
-			}
-			if err := s.Set(ctx, KeyVaultNaming, raw); err != nil {
-				t.Fatalf("Set(%s=%q) = %v, want it accepted", field, good, err)
-			}
-		}
-	}
-}
-
-// TestVaultNamingServesLegacyPathTemplate is the issue's "GET must not fail"
-// criterion: validation is on write, so a stored path-shaped template is still
-// served by Get, All and Export, and it never blocks a later save elsewhere.
-func TestVaultNamingServesLegacyPathTemplate(t *testing.T) {
-	ctx := context.Background()
 	s := openStore(t)
 	if err := s.Seed(ctx, t.TempDir()); err != nil {
 		t.Fatalf("Seed: %v", err)
 	}
-	legacyRaw, err := json.Marshal(VaultNaming{
-		MovieTemplate:   "{Title}/../../etc/x",
-		EpisodeTemplate: DefaultEpisodeTemplate,
-	})
-	if err != nil {
-		t.Fatalf("marshal legacy: %v", err)
+	body := json.RawMessage(`{"movie_template":"{Title} ({Year})","episode_template":"{Title} - S{Season:00}E{Episode:00}"}`)
+	if err := s.Set(ctx, key, body); !errors.Is(err, ErrUnknownKey) {
+		t.Errorf("Set(%s) = %v, want ErrUnknownKey", key, err)
 	}
-	legacy := string(legacyRaw)
-	if _, err := s.db.ExecContext(ctx, `UPDATE settings SET value = ? WHERE key = ?`, legacy, KeyVaultNaming); err != nil {
-		t.Fatalf("write legacy row: %v", err)
+	if err := s.Apply(ctx, map[string]json.RawMessage{key: body}); !errors.Is(err, ErrUnknownKey) {
+		t.Errorf("Apply(%s) = %v, want ErrUnknownKey", key, err)
 	}
-
-	served, ok, err := s.Get(ctx, KeyVaultNaming)
-	if err != nil || !ok {
-		t.Fatalf("Get = %v ok=%v, want a legacy row served", err, ok)
-	}
-	if got := decode[VaultNaming](t, served); got.MovieTemplate != "{Title}/../../etc/x" {
-		t.Fatalf("served movie_template = %q, want the stored legacy value", got.MovieTemplate)
-	}
-
-	all, err := s.All(ctx)
-	if err != nil {
-		t.Fatalf("All: %v", err)
-	}
-	if got := decode[VaultNaming](t, all[KeyVaultNaming]); got.MovieTemplate != "{Title}/../../etc/x" {
-		t.Fatalf("All movie_template = %q, want the stored legacy value", got.MovieTemplate)
-	}
-
-	exp, err := s.Export(ctx)
-	if err != nil {
-		t.Fatalf("Export: %v", err)
-	}
-	if got := decode[VaultNaming](t, exp.Settings[KeyVaultNaming]); got.MovieTemplate != "{Title}/../../etc/x" {
-		t.Fatalf("Export movie_template = %q, want the stored legacy value", got.MovieTemplate)
-	}
-
-	// A later valid write to a different key is not blocked by the legacy row.
-	if err := s.Set(ctx, KeyVaultOptions, json.RawMessage(`{"compress_references":true}`)); err != nil {
-		t.Fatalf("Set(other key) = %v, want the legacy naming row not to block it", err)
-	}
-
-	// Serving the legacy template does not migrate or delete it.
-	var stored string
-	if err := s.db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, KeyVaultNaming).Scan(&stored); err != nil {
-		t.Fatalf("read stored row: %v", err)
-	}
-	if stored != legacy {
-		t.Fatalf("stored row = %s, want it untouched at %s", stored, legacy)
-	}
-}
-
-func TestVaultNamingRoundTrip(t *testing.T) {
-	ctx := context.Background()
-	s := openStore(t)
-	if err := s.Seed(ctx, t.TempDir()); err != nil {
-		t.Fatalf("Seed: %v", err)
-	}
-	body := `{"movie_template":"{Title} ({Year})","episode_template":"` +
-		DefaultEpisodeTemplate + `"}`
-	if err := s.Set(ctx, KeyVaultNaming, json.RawMessage(body)); err != nil {
-		t.Fatalf("Set: %v", err)
-	}
-	raw, _, err := s.Get(ctx, KeyVaultNaming)
-	if err != nil {
-		t.Fatalf("Get: %v", err)
-	}
-	got := decode[VaultNaming](t, raw)
-	if got.MovieTemplate != "{Title} ({Year})" {
-		t.Fatalf("movie_template = %q", got.MovieTemplate)
-	}
-	if got.EpisodeTemplate != DefaultEpisodeTemplate {
-		t.Fatalf("episode_template = %q", got.EpisodeTemplate)
+	if _, _, err := s.Get(ctx, key); !errors.Is(err, ErrUnknownKey) {
+		t.Errorf("Get(%s) = %v, want ErrUnknownKey", key, err)
 	}
 }
 
@@ -4607,99 +4360,6 @@ func TestVaultOptionsRoundTrip(t *testing.T) {
 	}
 	if got := decode[VaultOptions](t, mustGet(t, s, ctx, KeyVaultOptions)); !got.CompressReferences {
 		t.Fatal("a refused write changed the stored value")
-	}
-}
-
-// TestVaultNamingRetiredSeasonFolder covers the stored-row half of the
-// retirement: a row written before the setting was deleted still loads, but the
-// key is dropped before the API serves it and the stored bytes stay untouched.
-// A save that still carries it is refused naming season_folder.
-func TestVaultNamingRetiredSeasonFolder(t *testing.T) {
-	ctx := context.Background()
-	s := openStore(t)
-	if err := s.Seed(ctx, t.TempDir()); err != nil {
-		t.Fatalf("Seed: %v", err)
-	}
-	legacy := `{"movie_template":"` + DefaultMovieTemplate + `","episode_template":"` +
-		DefaultEpisodeTemplate + `","season_folder":"Season {Season:00}"}`
-	if _, err := s.db.ExecContext(ctx, `UPDATE settings SET value = ? WHERE key = ?`, legacy, KeyVaultNaming); err != nil {
-		t.Fatalf("write legacy row: %v", err)
-	}
-
-	served, ok, err := s.Get(ctx, KeyVaultNaming)
-	if err != nil || !ok {
-		t.Fatalf("Get = %v ok=%v", err, ok)
-	}
-	if strings.Contains(strings.ToLower(string(served)), "season_folder") {
-		t.Errorf("served %s still exposes season_folder: %s", KeyVaultNaming, served)
-	}
-	if got := decode[VaultNaming](t, served); got.MovieTemplate != DefaultMovieTemplate {
-		t.Errorf("served section = %+v", got)
-	}
-
-	all, err := s.All(ctx)
-	if err != nil {
-		t.Fatalf("All: %v", err)
-	}
-	if strings.Contains(strings.ToLower(string(all[KeyVaultNaming])), "season_folder") {
-		t.Errorf("All still exposes season_folder: %s", all[KeyVaultNaming])
-	}
-
-	exp, err := s.Export(ctx)
-	if err != nil {
-		t.Fatalf("Export: %v", err)
-	}
-	if strings.Contains(strings.ToLower(string(exp.Settings[KeyVaultNaming])), "season_folder") {
-		t.Errorf("Export still exposes season_folder: %s", exp.Settings[KeyVaultNaming])
-	}
-
-	var stored string
-	if err := s.db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, KeyVaultNaming).Scan(&stored); err != nil {
-		t.Fatalf("read stored row: %v", err)
-	}
-	if stored != legacy {
-		t.Errorf("stored row = %s, want it untouched at %s", stored, legacy)
-	}
-
-	err = s.Set(ctx, KeyVaultNaming, json.RawMessage(legacy))
-	if err == nil {
-		t.Fatal("Set accepted the retired season_folder field")
-	}
-	if !errors.Is(err, ErrInvalidValue) {
-		t.Errorf("error = %v, want ErrInvalidValue", err)
-	}
-	if !strings.Contains(err.Error(), "season_folder") {
-		t.Errorf("Set error %q should name season_folder", err)
-	}
-}
-
-// TestVaultNamingRetiredSeasonFolderCaseInsensitive pins the encoding/json
-// trap: keys match struct fields case-insensitively, so a stored row spelling
-// Season_Folder would slip past an exact lookup and be served raw. No letter
-// case may survive.
-func TestVaultNamingRetiredSeasonFolderCaseInsensitive(t *testing.T) {
-	ctx := context.Background()
-	s := openStore(t)
-	if err := s.Seed(ctx, t.TempDir()); err != nil {
-		t.Fatalf("Seed: %v", err)
-	}
-	for _, variant := range []string{"Season_Folder", "SEASON_FOLDER", "season_Folder"} {
-		legacy := `{"movie_template":"` + DefaultMovieTemplate + `","episode_template":"` +
-			DefaultEpisodeTemplate + `","` + variant + `":"Season {Season:00}"}`
-		if _, err := s.db.ExecContext(ctx, `UPDATE settings SET value = ? WHERE key = ?`, legacy, KeyVaultNaming); err != nil {
-			t.Fatalf("write legacy row: %v", err)
-		}
-
-		served, ok, err := s.Get(ctx, KeyVaultNaming)
-		if err != nil || !ok {
-			t.Fatalf("%s: Get = %v ok=%v", variant, err, ok)
-		}
-		if strings.Contains(strings.ToLower(string(served)), "season_folder") {
-			t.Errorf("%s: served row still exposes the retired key: %s", variant, served)
-		}
-		if got := decode[VaultNaming](t, served); got.MovieTemplate != DefaultMovieTemplate {
-			t.Errorf("%s: served section = %+v", variant, got)
-		}
 	}
 }
 
@@ -4786,19 +4446,6 @@ func TestNilStoreGetReportsUnavailable(t *testing.T) {
 	raw, ok, err := s.Get(ctx, KeyStoragePaths)
 	if err != nil || !ok || len(raw) == 0 {
 		t.Fatalf("seeded Get = %q ok=%v err=%v", raw, ok, err)
-	}
-}
-
-func TestVaultNamingRejectsUnknownField(t *testing.T) {
-	ctx := context.Background()
-	s := openStore(t)
-	if err := s.Seed(ctx, t.TempDir()); err != nil {
-		t.Fatalf("Seed: %v", err)
-	}
-	body := `{"movie_template":"` + DefaultMovieTemplate + `","episode_template":"` +
-		DefaultEpisodeTemplate + `","language":"pl"}`
-	if err := s.Set(ctx, KeyVaultNaming, json.RawMessage(body)); err == nil {
-		t.Fatal("an unknown field was accepted")
 	}
 }
 
